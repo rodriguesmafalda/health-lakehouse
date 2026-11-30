@@ -3,7 +3,7 @@
 Checks that Spark 4.0 + Kafka + Iceberg REST catalog + SeaweedFS (S3) work together,
 and that the planned ingestion pattern (dedupe micro-batch -> MERGE) is idempotent.
 
-  smoke_test.py run     all checks; leaves lake.smoke.events for the persistence check
+  smoke_test.py run ID  all checks on pre-created topics; leaves lake.smoke.events for the persistence check
   smoke_test.py verify  run after restarting iceberg-rest; checks the table survived, then cleans up
 
 Deliberately lightweight. Failure-recovery experiments belong to the ingestion deep dive.
@@ -158,7 +158,9 @@ def main():
     if mode == "verify":
         verify(spark)
         return
-    run_id = int(time.time())  # unique topic/checkpoints per run, so reruns start clean
+    # Topics smoke-roundtrip-<run_id> and smoke-events-<run_id> are created by smoke.sh
+    # (broker auto-create is off). A unique id per run keeps reruns clean.
+    run_id = sys.argv[2] if len(sys.argv) > 2 else str(int(time.time()))
     check_versions(spark)
     check_kafka(spark, f"smoke-roundtrip-{run_id}")
     spark.sql("CREATE NAMESPACE IF NOT EXISTS lake.smoke")

@@ -3,7 +3,8 @@
 AI-queryable health data system: synthetic wearable events → Kafka → Spark Structured
 Streaming → Iceberg (Parquet) on S3-compatible storage → Spark SQL.
 
-> Work in progress: stack compatibility (Step 0), data model (Step 1), generator (Step 2). Architecture,
+> Work in progress: stack compatibility (Step 0), data model (Step 1), generator (Step 2),
+> Kafka publishing (Step 3). Architecture,
 > decisions and trade-offs are documented here as components land; see [DECISIONS.md](DECISIONS.md).
 
 ## Data model
@@ -187,27 +188,18 @@ random stream, and a test checks this independence.
 
 ### Delivery order and envelope
 
-- Output is globally ordered by simulated `delivered_at`. A unit only delivers after its own
+- Output is globally ordered by `simulated_delivery_at`. A unit only delivers after its own
   start, so after generating date d for all users, everything delivered before the earliest
   wake on d+1 is released from a heap. The remainder is flushed at the end (tested).
-- Each line is an envelope. `event` is the immutable health record (table row minus
-  `ingested_at`). `delivered_at` is delivery metadata. Duplicate uploads repeat the identical
-  `event` with a later `delivered_at`.
+- JSON-lines output wraps each record in an envelope. `event` is the immutable health record.
+  `simulated_delivery_at` is delivery metadata. Duplicate uploads repeat the identical `event`
+  with a later `simulated_delivery_at`.
 
 ```json
-{"delivered_at":"2026-10-20T14:28:11.000000Z","metric":"heart_rate","event":{"event_id":"6b509be1-...","user_id":"user-0004","event_time":"2026-10-20T14:15:22.839000Z","utc_offset_minutes":120,"bpm":84,"activity_context":"rest"}}
+{"simulated_delivery_at":"2026-10-20T14:28:11.000000Z","metric":"heart_rate","event":{"event_id":"6b509be1-...","user_id":"user-0004","event_time":"2026-10-20T14:15:22.839000Z","utc_offset_minutes":120,"bpm":84,"activity_context":"rest"}}
 ```
 
-Three different latencies, kept apart:
-
-| Latency | Definition | Meaning |
-|---|---|---|
-| Simulated device delay | `delivered_at − event end` | Modelled behaviour: sync interval, outages. Kept in the envelope (step 3: a Kafka header). |
-| Historical data age | publish time − event time | An artifact of backfilling past dates. Not a pipeline metric. |
-| Pipeline ingestion latency | `ingested_at − Kafka record timestamp` | Real latency of this system. The Kafka timestamp stays the actual produce time. |
-
-The Iceberg tables do not store `delivered_at` yet. Whether to keep it as a column for
-late-arrival analysis is decided in the ingestion step.
+The four timestamps and their latencies are defined under "Kafka publishing".
 
 ### Run profiles (measured, Python 3.13, arm64 laptop)
 
@@ -252,11 +244,128 @@ References (cited from memory, to be verified before submission):
 6. Tudor-Locke C et al. "How fast is fast enough? Walking cadence (steps/min) as a practical estimate of intensity in adults: a narrative review." *Br J Sports Med* 2018;52(12):776–788.
 7. Karvonen MJ, Kentala E, Mustala O. "The effects of training on heart rate; a longitudinal study." *Ann Med Exp Biol Fenn* 1957;35(3):307–315.
 
+### Measured result to keep: workout sampling bias
+
+Small profile (seed 42, end date 2026-10-26): naive mean heart rate **85.4 bpm** vs
+minute-bucketed mean **74.8 bpm**. Dense workout sampling inflates the naive average by about
+10.6 bpm. Re-measured on the lake in the query step (Q5).
+
 ### Simplifications (deliberate)
 
 No cross-day physiological effects. One workout at most per day. No naps. One device per
 user. Sleep is recorded only for nights worn throughout (no partial nights). No conflicting
-payloads are generated (ingestion tests craft them directly). No live mode yet (step 3).
+payloads are generated (ingestion tests craft them directly).
+
+## Kafka publishing
+
+[generator/publisher.py](generator/publisher.py) is the only module that imports
+`confluent-kafka` (2.16.1, bundled librdkafka). The generator modules stay Kafka-free and
+testable in isolation.
+
+```bash
+docker compose up -d generator          # live mode: 7 days of history, then real time
+docker compose logs -f generator        # progress every 10 s
+docker compose --profile test run --rm generator-test   # unit + Kafka integration tests
+```
+
+### Message contract (schema_version 1)
+
+| Part | Content |
+|---|---|
+| Topic | `health.heart_rate`, `health.steps`, `health.sleep_stages`. 3 partitions, created by `kafka-init`. Broker auto-create is off. |
+| Key | `user_id` |
+| Value | The immutable event as compact JSON. Duplicate uploads are byte-identical. |
+| Headers | `simulated_delivery_at`, `schema_version` |
+| Record timestamp | `published_at` (CreateTime) |
+
+**Ordering is per topic-partition only.** A user's messages land in one partition per topic
+and keep their delivery order there. Nothing is ordered across topics or across partitions
+(tested).
+
+### Timestamps and latencies
+
+| Name | Meaning | Where |
+|---|---|---|
+| Event timestamps | When the measurement happened (`event_time`, `interval_*`, `stage_*`) | Value |
+| `simulated_delivery_at` | When the simulated device uploaded it | Header (Step 4: column) |
+| `published_at` | Producer-side time when `produce()` was called. Not the broker acknowledgement time. | Kafka record timestamp (Step 4: column) |
+| `ingested_at` | When ingestion processed it | Set by Spark (Step 4) |
+
+- **Simulated device delay** = `simulated_delivery_at − event end`. Modelled behaviour.
+- **Historical data age** = `published_at − event time`. A backfill artifact, not a pipeline metric.
+- **Pipeline latency** = `ingested_at − published_at`. It covers producer buffering and
+  batching, network, broker append, waiting in Kafka until the next micro-batch, and Spark
+  processing up to the point `ingested_at` is assigned. It excludes generator compute before
+  `produce()` and the Iceberg commit after `ingested_at`. Both clocks come from the same Docker
+  host here. Across machines, clock skew would distort it.
+
+### Producer guarantees and limits
+
+- `acks=all` and `enable.idempotence=true`, with retries bounded by `delivery.timeout.ms`
+  (120 s). **With a single broker and replication factor 1 there is no broker-level fault
+  tolerance:** `acks=all` only means the one broker has the write, and losing its volume loses
+  the data. This is a local development setup.
+- The local buffer is bounded by **count (100k messages) and memory (64 MiB)**. When it is
+  full, `produce()` raises `BufferError` and the publisher serves delivery reports until there
+  is room. This is backpressure, so the generator slows down instead of growing memory or
+  dropping messages.
+- Metrics distinguish **queued** (accepted into the local buffer, not delivered), **acked**
+  (confirmed by the broker), **failed** (delivery report with an error) and **undelivered**
+  (still buffered when the final flush timed out). A successful `produce()` call only means queued.
+- The exit code is 0 only if `failed = undelivered = 0`. A failed preflight (broker
+  unreachable, topic missing) returns 2 within 15 s.
+
+**Producer idempotence vs application duplicates.** Idempotence (producer id plus per-partition
+sequence numbers) only removes duplicates created by librdkafka's own retries within one
+producer session, for example when an acknowledgement was lost. It does not detect the
+application sending the same event again: simulated duplicate uploads, a restarted generator
+re-publishing history, or a second producer. Those share an `event_id` and are removed by
+ingestion (micro-batch dedupe + insert-only `MERGE`). No Kafka transactions: they would not add
+a guarantee the idempotent sink does not already give.
+
+### Modes and shutdown
+
+- `backfill` publishes a fixed date range as fast as backpressure allows, then exits.
+- `live` (Compose default) starts `--days` ago and never ends. Each record is published once
+  `simulated_delivery_at <= now`, so history catches up first and then publishing follows the
+  wall clock. Nothing is published before the device "uploaded" it (tested).
+- SIGTERM or SIGINT interrupts pacing and backpressure waits (at most 0.5 s), stops producing,
+  flushes for up to 30 s, and logs a summary. Compose allows 40 s (`stop_grace_period`).
+- Restarting the generator re-publishes the history with identical event ids and payloads but
+  new `published_at` values (tested). These are application-level duplicates by design.
+
+### Persistence and retention
+
+- Kafka's log directory is on the `kafka-data` volume, with a fixed `CLUSTER_ID`, so topics
+  and offsets survive restarts (verified: 126,853 messages before and after a broker restart).
+- Topics keep 7 days (`retention.ms=604800000`, `cleanup.policy=delete`), measured from
+  `published_at`. Because the record timestamp is not the simulated time, backfilled data is
+  not deleted on arrival. There is no size limit, which is acceptable for local volumes.
+- **If ingestion is down for longer than retention**, Kafka deletes messages it never read and
+  the checkpointed offsets point at data that no longer exists. Spark's Kafka source keeps
+  `failOnDataLoss=true` (Step 4), so the query fails loudly rather than silently skipping. Here
+  the deterministic generator can re-publish. In production the data would need replaying from
+  the source system.
+- `kafka-init` settings apply when a topic is first created. Changing them later needs
+  `kafka-configs.sh` or recreating the topic. Kafka warns that topic names mixing `.` and `_`
+  can collide in metric names. That is harmless here, since no topic differs only by those characters.
+
+### Measured end-to-end generation and publishing throughput (arm64 laptop, Podman, Kafka 4.2.2)
+
+These figures cover generating events and publishing them, end to end. This is not an isolated
+Kafka throughput benchmark.
+
+| Run | Messages | Time | Rate | Result |
+|---|---|---|---|---|
+| Backfill `small` | 129,140 | 2.7 s | 48k msg/s | 0 failed, 0 undelivered |
+| Backfill `medium` | 2,637,526 | 53.6 s | 49k msg/s | 0 failed, 0 undelivered |
+| Tiny buffer (50 msgs / 64 KiB) | 3,324 | 2.0 s | 1.6k msg/s | 215 backpressure waits, nothing lost |
+| Broker rejects every batch (`max.message.bytes=64`) | 200 | 0.5 s | | 200 failed, 0 acked, exit code 1 |
+| Live, SIGTERM after 25 s | 126,853 | | | Stopped in ~0.1 s, 0 undelivered, exit code 0 |
+
+The rate is bound by generation (the generator alone does about 55k events/s), not by Kafka. Peak memory:
+generator about 110 MiB, Kafka about 600–700 MiB (512 MiB heap). Kafka disk after both
+backfills: 220 MB (lz4).
 
 ## Prerequisites
 

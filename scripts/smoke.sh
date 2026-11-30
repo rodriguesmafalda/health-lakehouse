@@ -9,10 +9,21 @@ stats_file=$(mktemp)
 sampler=$!
 trap 'kill $sampler 2>/dev/null || true' EXIT
 
+topics() {  # create/delete the per-run smoke topics (broker auto-create is off)
+  for t in "smoke-roundtrip-$run_id" "smoke-events-$run_id"; do
+    docker compose exec -T kafka /opt/kafka/bin/kafka-topics.sh --bootstrap-server localhost:9092 \
+      "--$1" --topic "$t" $([ "$1" = create ] && echo --partitions 3 --replication-factor 1) >/dev/null
+  done
+}
+
+run_id=$(date +%s)
 docker compose --profile smoke build smoke
-docker compose --profile smoke run --rm smoke run
+docker compose up -d --wait kafka
+topics create
+docker compose --profile smoke run --rm smoke run "$run_id"
 docker compose restart iceberg-rest   # smoke's depends_on waits until it is healthy again
 docker compose --profile smoke run --rm smoke verify
+topics delete
 
 kill $sampler 2>/dev/null || true
 echo

@@ -177,6 +177,52 @@ medium 50×30 (2.6M, 46 s), large 100×60 (about 10.5M, benchmark only). Through
 55k events/s. pytest 9.1.1 is the only dev dependency, and the generator uses no runtime
 dependencies. The system tz database in `python:3.13.18-slim` is used, with no `tzdata` package.
 
+## Step 3: Kafka publishing (2026-11-30)
+
+Details are in README "Kafka publishing".
+
+**D26. confluent-kafka 2.16.1, isolated in `publisher.py`.** Real idempotent producer,
+bounded buffer with `BufferError`, delivery reports, prebuilt packages for cp313 on arm64 and
+amd64 with no system libraries. Rejected: kafka-python (weaker idempotence, slower), aiokafka
+(would force asyncio). The generator modules do not import it (their tests run without it).
+
+**D27. Contract: one topic per metric, key `user_id`, value = immutable event JSON, delivery
+metadata in headers, record timestamp = `published_at`.** This keeps duplicates byte-identical
+and the payload separate from metadata. Terminology is fixed as event timestamps,
+`simulated_delivery_at`, `published_at` (producer-side, at `produce()`) and `ingested_at`.
+This supersedes the `delivered_at` name in D22. Step 4 stores `simulated_delivery_at` and
+`published_at` as columns, keeping the first accepted copy's metadata on dedupe. Ordering is
+guaranteed per topic-partition only.
+
+**D28. Explicit topics, auto-create off, persistence and retention.** `kafka-init` is a
+one-shot service using the Kafka image, idempotent with `--if-not-exists`. The broker log is
+on a volume with a fixed `CLUSTER_ID`. Retention is 7 days by publish time. If ingestion is
+down longer than retention, data is lost from Kafka, and Spark's `failOnDataLoss=true` makes
+that loud. The smoke test now creates and deletes its own per-run topics.
+
+**D29. Durability limits stated, not hidden.** A single broker with replication factor 1
+gives no broker-level fault tolerance, so `acks=all` adds nothing beyond "written by the only
+broker". This is local development only.
+
+**D30. Backpressure via a bounded buffer (100k messages and 64 MiB), with interruptible
+waits.** Every wait (pacing, backpressure) polls in steps of at most 0.5 s and checks the stop
+flag, so SIGTERM stops within about 0.5 s, then a flush of up to 30 s runs. Metrics separate
+queued, acked, failed and undelivered. The exit code reflects delivery, not `produce()` success.
+
+**D31. Producer idempotence is not application deduplication.** It only removes duplicates
+from the producer's own retries within one session. Re-sent events (duplicate uploads,
+restarts) are handled by ingestion. No transactions.
+
+**D32. Live mode = backfill + wall-clock pacing on `simulated_delivery_at`.** One code path.
+History catches up, then publishing follows real time, and never before the simulated upload.
+A restart re-publishes history: same ids and payloads, new `published_at` (tested).
+
+**D33. Integration tests run in the generator image against the Compose broker.** Each test
+uses private, uniquely prefixed topics (deleted afterwards) and bounded timeouts. 8 tests:
+topic setup, contract round trip, per-partition ordering, republish identity, backpressure,
+broker rejection, unreachable broker, live pacing with SIGTERM. Not tested: broker-side
+idempotent dedupe (needs fault injection).
+
 ## Pre-submission checklist
 
 - [ ] Verify the literature references in README "Parameters and sources" (cited from memory
@@ -207,3 +253,8 @@ dependencies. The system tz database in `python:3.13.18-slim` is used, with no `
 | Delivery metadata | Mixed delivery time into event handling, and conflated backfill age with latency | Human: separate envelope, and three distinct latencies (D22). |
 | Tests | Proposed per-user statistical assertions | Human: split deterministic invariants from pooled plausibility checks (D24). |
 | Literature numbers | Attributed ranges to "literature" without references | Human: added references, separated D/L/S sources (README). |
+| Kafka persistence | Step 0/1 Kafka had no volume, so data was lost when the container was recreated | Human asked for explicit persistence and retention. Added a volume, fixed `CLUSTER_ID`, and documented retention (D28). |
+| Kafka durability | Presented `acks=all` without its RF=1 caveat | Human: documented that there is no broker-level fault tolerance (D29). |
+| Buffer bounds | Bounded the buffer by message count only | Human: added a memory bound (`queue.buffering.max.kbytes`) (D30). |
+| Ordering | Described per-user ordering without stating its topic-partition scope | Human: documented, and the test asserts nothing across topics (D27). |
+| Live logging | Logged progress only after a publish, so live mode was silent between bursty uploads | Self-caught in the end-to-end run. Progress is now logged while waiting. |

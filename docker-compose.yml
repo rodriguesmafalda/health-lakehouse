@@ -7,9 +7,15 @@ x-s3-env: &s3-env
   AWS_SECRET_ACCESS_KEY: local-dev-secret
 
 services:
+  # Single broker, replication factor 1: a local development setup with no broker-level
+  # fault tolerance (acks=all only means "the one broker has it").
   kafka:
     image: apache/kafka:4.2.2
     environment:
+      CLUSTER_ID: hL7mEv2fQkCfZ0d1rTq9Pw   # fixed so the persisted log directory stays valid across restarts
+      KAFKA_LOG_DIRS: /var/lib/kafka/data
+      KAFKA_AUTO_CREATE_TOPICS_ENABLE: "false"  # topics are created explicitly by kafka-init
+      KAFKA_LOG_RETENTION_HOURS: 168
       KAFKA_NODE_ID: 1
       KAFKA_PROCESS_ROLES: broker,controller
       KAFKA_LISTENERS: PLAINTEXT://:9092,CONTROLLER://:9093
@@ -25,11 +31,59 @@ services:
       KAFKA_GROUP_INITIAL_REBALANCE_DELAY_MS: 0
       KAFKA_NUM_PARTITIONS: 3
       KAFKA_HEAP_OPTS: -Xms512m -Xmx512m
+    volumes:
+      - kafka-data:/var/lib/kafka/data
     healthcheck:
       test: ["CMD-SHELL", "/opt/kafka/bin/kafka-topics.sh --bootstrap-server localhost:9092 --list"]
       interval: 10s
       timeout: 20s
       retries: 12
+
+  # One-shot: create the metric topics. Idempotent (--if-not-exists). Settings apply on first
+  # creation only, so changing them later needs kafka-configs.sh or recreating the topic.
+  # Retention: 7 days, by time since publication (published_at), not by event time.
+  kafka-init:
+    image: apache/kafka:4.2.2
+    depends_on:
+      kafka:
+        condition: service_healthy
+    entrypoint:
+      - sh
+      - -c
+      - |
+        for metric in heart_rate steps sleep_stages; do
+          /opt/kafka/bin/kafka-topics.sh --bootstrap-server kafka:9092 --create --if-not-exists \
+            --topic health.$$metric --partitions 3 --replication-factor 1 \
+            --config retention.ms=604800000 --config cleanup.policy=delete || exit 1
+        done
+        /opt/kafka/bin/kafka-topics.sh --bootstrap-server kafka:9092 --describe --topic 'health\..*' | grep PartitionCount
+
+  # Synthetic event generator: backfills --days of history, then publishes live.
+  generator:
+    build: ./generator
+    depends_on:
+      kafka-init:
+        condition: service_completed_successfully
+    environment:
+      GEN_SINK: kafka
+      GEN_MODE: live
+      GEN_PROFILE: small
+      GEN_SEED: 42
+      KAFKA_BOOTSTRAP: kafka:9092
+    restart: on-failure
+    stop_grace_period: 40s   # time to flush buffered messages after SIGTERM
+
+  # Generator integration tests against the running broker (own topics, deleted afterwards).
+  generator-test:
+    build: ./generator
+    profiles: ["test"]
+    depends_on:
+      kafka-init:
+        condition: service_completed_successfully
+    environment:
+      KAFKA_BOOTSTRAP: kafka:9092
+    entrypoint: ["python", "-m", "pytest"]
+    command: ["-v", "tests"]
 
   seaweedfs:
     image: chrislusf/seaweedfs:4.53
@@ -97,6 +151,7 @@ services:
     command: ["run"]
 
 volumes:
+  kafka-data:
   seaweedfs-data:
   catalog-data:
   spark-checkpoints:
