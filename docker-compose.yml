@@ -1,0 +1,102 @@
+# Local health data lakehouse. All images are multi-arch (amd64 + arm64).
+# Credentials below are dummy values for local S3-compatible storage only.
+
+x-s3-env: &s3-env
+  AWS_REGION: us-east-1
+  AWS_ACCESS_KEY_ID: local-dev
+  AWS_SECRET_ACCESS_KEY: local-dev-secret
+
+services:
+  kafka:
+    image: apache/kafka:4.2.2
+    environment:
+      KAFKA_NODE_ID: 1
+      KAFKA_PROCESS_ROLES: broker,controller
+      KAFKA_LISTENERS: PLAINTEXT://:9092,CONTROLLER://:9093
+      KAFKA_ADVERTISED_LISTENERS: PLAINTEXT://kafka:9092
+      KAFKA_CONTROLLER_LISTENER_NAMES: CONTROLLER
+      KAFKA_LISTENER_SECURITY_PROTOCOL_MAP: CONTROLLER:PLAINTEXT,PLAINTEXT:PLAINTEXT
+      KAFKA_CONTROLLER_QUORUM_VOTERS: 1@kafka:9093
+      KAFKA_OFFSETS_TOPIC_REPLICATION_FACTOR: 1
+      KAFKA_TRANSACTION_STATE_LOG_REPLICATION_FACTOR: 1
+      KAFKA_TRANSACTION_STATE_LOG_MIN_ISR: 1
+      KAFKA_SHARE_COORDINATOR_STATE_TOPIC_REPLICATION_FACTOR: 1
+      KAFKA_SHARE_COORDINATOR_STATE_TOPIC_MIN_ISR: 1
+      KAFKA_GROUP_INITIAL_REBALANCE_DELAY_MS: 0
+      KAFKA_NUM_PARTITIONS: 3
+      KAFKA_HEAP_OPTS: -Xms512m -Xmx512m
+    healthcheck:
+      test: ["CMD-SHELL", "/opt/kafka/bin/kafka-topics.sh --bootstrap-server localhost:9092 --list"]
+      interval: 10s
+      timeout: 20s
+      retries: 12
+
+  seaweedfs:
+    image: chrislusf/seaweedfs:4.53
+    # -ip: stable advertised address across restarts; -ip.bind: also listen on localhost for the healthcheck.
+    command: server -ip=seaweedfs -ip.bind=0.0.0.0 -dir=/data -s3 -s3.port=8333 -master.volumeSizeLimitMB=1024 -volume.max=0
+    volumes:
+      - seaweedfs-data:/data
+    healthcheck:
+      test: ["CMD-SHELL", "wget -qO- http://localhost:8333/healthz >/dev/null"]
+      interval: 5s
+      retries: 20
+
+  # One-shot: create the warehouse bucket (reuses the SeaweedFS image).
+  storage-init:
+    image: chrislusf/seaweedfs:4.53
+    depends_on:
+      seaweedfs:
+        condition: service_healthy
+    # Idempotent: "s3.bucket.create" fails if the bucket already exists.
+    entrypoint:
+      - sh
+      - -c
+      - |
+        echo 's3.bucket.list' | weed shell -master=seaweedfs:9333 | grep -qw warehouse \
+          || echo 's3.bucket.create -name warehouse' | weed shell -master=seaweedfs:9333
+
+  # Iceberg REST catalog test fixture. Local-development choice only: catalog
+  # state lives in a SQLite file on a volume. Not a production catalog.
+  iceberg-rest:
+    image: apache/iceberg-rest-fixture:1.10.1
+    depends_on:
+      storage-init:
+        condition: service_completed_successfully
+    environment:
+      <<: *s3-env
+      JAVA_TOOL_OPTIONS: -Xmx256m
+      CATALOG_URI: jdbc:sqlite:/home/iceberg/iceberg_catalog.db
+      CATALOG_WAREHOUSE: s3://warehouse/
+      CATALOG_IO__IMPL: org.apache.iceberg.aws.s3.S3FileIO
+      CATALOG_S3_ENDPOINT: http://seaweedfs:8333
+      CATALOG_S3_PATH__STYLE__ACCESS: "true"
+    volumes:
+      # Mounted on the image's home dir so the volume inherits the non-root user's ownership.
+      - catalog-data:/home/iceberg
+    healthcheck:
+      test: ["CMD-SHELL", "curl -fs http://localhost:8181/v1/config >/dev/null"]
+      interval: 5s
+      retries: 20
+
+  # Step 0 compatibility smoke test. Run via scripts/smoke.sh.
+  smoke:
+    build: ./spark
+    profiles: ["smoke"]
+    depends_on:
+      kafka:
+        condition: service_healthy
+      iceberg-rest:
+        condition: service_healthy
+    environment:
+      <<: *s3-env
+    volumes:
+      - ./scripts:/opt/app/scripts:ro
+      - spark-checkpoints:/checkpoints
+    entrypoint: ["/opt/spark/bin/spark-submit", "/opt/app/scripts/smoke_test.py"]
+    command: ["run"]
+
+volumes:
+  seaweedfs-data:
+  catalog-data:
+  spark-checkpoints:

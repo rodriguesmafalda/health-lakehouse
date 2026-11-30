@@ -1,0 +1,24 @@
+#!/usr/bin/env bash
+# Step 0 smoke test: run the checks, restart the catalog, verify persistence,
+# and sample container memory while it runs.
+set -euo pipefail
+cd "$(dirname "$0")/.."
+
+stats_file=$(mktemp)
+( while true; do docker stats --no-stream --format '{{.Name}} {{.MemUsage}}' >>"$stats_file" 2>/dev/null; sleep 3; done ) &
+sampler=$!
+trap 'kill $sampler 2>/dev/null || true' EXIT
+
+docker compose --profile smoke build smoke
+docker compose --profile smoke run --rm smoke run
+docker compose restart iceberg-rest   # smoke's depends_on waits until it is healthy again
+docker compose --profile smoke run --rm smoke verify
+
+kill $sampler 2>/dev/null || true
+echo
+echo "Peak memory per container (sampled every ~3s):"
+awk '$1 ~ /^health-lakehouse-/ { v=$2; n=v+0; if (v ~ /GiB/) n*=1024; else if (v ~ /KiB/) n/=1024;
+       name=$1; sub(/-[0-9]+$/, "", name); sub(/-run-[0-9a-f]+$/, "", name);
+       if (n > peak[name]) peak[name]=n }
+     END { for (c in peak) printf "  %-40s %7.0f MiB\n", c, peak[c] }' "$stats_file" | sort
+rm -f "$stats_file"
