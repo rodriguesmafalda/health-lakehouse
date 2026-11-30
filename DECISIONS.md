@@ -78,6 +78,63 @@ REST catalog ~0.19 GB, SeaweedFS ~0.09 GB. Core total ~1.7 GB peak. Images: Spar
 (with JARs), REST 0.51 GB, Kafka 0.44 GB, SeaweedFS 0.76 GB (uncompressed).
 Tested with Podman's Docker-compatible CLI; not yet tested with Docker Desktop or on amd64.
 
+## Step 1: data model (2026-11-30)
+
+Full semantics are in README "Data model". DDL is in `sql/schema.sql`.
+
+**D8. Three tables, one per metric, with a minimal schema.** Each field has a named use:
+`activity_context` (resting HR, bias analysis), `session_id` (grouping a night, awakenings),
+`utc_offset_minutes` (local days), `ingested_at` (late-arrival measurement). Rejected:
+Kafka partition/offset columns (ingestion-only), `device_id` (one device per user is
+assumed), a users table, stored derived dates.
+
+**D9. UTC timestamps plus a per-event offset; half-open intervals with a max length.**
+The per-event offset handles DST and travel without a join, at the cost of a few bytes per row.
+Max interval length (10 min steps, 4 h sleep stage) keeps overlap filters prunable on the
+start-time partition. Step intervals never cross local midnight (the generator ends them
+there, and validation rejects ones that cross), so daily totals are exact and match overlap
+queries. Prorating for arbitrary ranges assumes steps are spread uniformly within an
+interval. Verified: session and JVM time zone are UTC.
+
+**D10. `night_date` = local date of (session start − 12 h).** Simple and correct for
+conventional overnight sleep. Naps and shift-work sleep are explicitly out of scope.
+
+**D11. Missing is not zero, and missing is not inactive.** Explicit zero-step intervals
+(simulation assumption, real devices often omit them) make zero unambiguous. Absence of rows
+is reported as unobserved coverage (Q6), never as device-off. No gap filling.
+
+**D12. Event identity and conflict policy.** Deterministic uuid5 over
+(metric, user, start time). Within a micro-batch, keep the first copy by Kafka
+(partition, offset). Keying by `user_id` puts all copies of an id in one partition, so this
+is deterministic. That assumes every copy uses the same key and the key-to-partition mapping
+stays stable (no partition-count change, same partitioner). Against stored data, first write wins (insert-only `MERGE`, see D5).
+Per-batch counters (rejected by reason, in-batch duplicates, in-batch conflicts, ids already
+stored) are logged, with no extra table. Limitation: a conflict against already-stored data is
+indistinguishable from a duplicate without an extra lookup, so they are counted together.
+
+**D13. Minute-bucketed heart-rate averages, not time-weighted.** This corrects the main
+bias (about 12x denser sampling during workouts) with plain SQL. Limitations: minutes are
+weighted equally regardless of reading count, and gaps are skipped, not weighted. Q5 compares
+it with the naive average as an analytical experiment.
+
+**D14. Partitioning: days for heart rate and steps, months for sleep stages.** Driven by
+time-bounded access patterns and per-table volume. The declared sort order
+`(user_id, start time)` is a write request only: streaming commits produce small, overlapping
+files. Its effect on file skipping is measured in the storage deep dive, not assumed.
+Rejected: hourly partitions (small files), bucketing by `user_id` (file multiplication at
+this scale), partitioning by local date (needs a stored local-date column).
+
+**D15. Validation is a single contract enforced at ingestion.** Table columns stay
+nullable (simpler `MERGE` from parsed JSON). Required fields, ranges and enums are checked
+in ingestion. Rejected rows are dropped and counted, not quarantined in a table.
+
+**D16. Lightweight default generation profile; larger volumes by configuration.** Sizes are
+set and measured in Step 2.
+
+**D17. `schema.sql` is split on `;` by ingestion**, so comments and strings must not contain
+semicolons. A naive split is simpler than a SQL parser dependency. Found when the first DDL
+check failed.
+
 ## AI corrections
 
 | Where | What AI did | Correction |
@@ -87,3 +144,9 @@ Tested with Podman's Docker-compatible CLI; not yet tested with Docker Desktop o
 | Scope | Proposed Spark Connect + API in the early plan | Human: defer all bonus components until the core pipeline works. |
 | Versions | Proposed the newest versions (Spark 4.1.4 / Iceberg 1.12.0) | Revised to the version set that matches the catalog image (D1). |
 | Storage init | Claimed bucket creation was idempotent based on an exit-code check that measured `tail`, not `weed` | Caught on the second smoke run; fixed with list-then-create. |
+| HR aggregation | Called a minute-bucketed average "time-weighted" | Human: terminology was inaccurate. Renamed, and limitations documented (D13). |
+| Coverage | Treated HR gaps over 10 min as "device off" | Human: missing data is not proof of inactivity. Renamed Q6 to observed coverage (D11). |
+| Conflicts | First-write-wins without specifying in-batch order | Human: in-batch dedupe must be deterministic. Defined offset order plus logged counters (D12). |
+| Intervals | Query sketches ignored intervals overlapping the range edges | Human: added overlap and clipping rules plus max interval length for pruning (D9). |
+| Sort order | Implied the declared sort order would speed up per-user scans | Human: declared order is not physical layout. To be measured in the deep dive (D14). |
+| Night date | Did not state the overnight-sleep assumption | Human: documented, naps and shift work out of scope (D10). |
