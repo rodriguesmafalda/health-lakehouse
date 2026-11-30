@@ -135,6 +135,57 @@ set and measured in Step 2.
 semicolons. A naive split is simpler than a SQL parser dependency. Found when the first DDL
 check failed.
 
+## Step 2: synthetic generator (2026-11-30)
+
+Details are in README "Generator".
+
+**D18. Two layers: physiology, then device.** The device samples physiology, skips unworn
+time, and delays delivery. It never alters measurements. Separate seeded streams per
+(user, date, concern) keep physiology independent of device settings (tested). Kept simple:
+no cross-day physiological effects.
+
+**D19. Generation unit = one user from waking on date d to waking on d+1, in UTC instants.**
+This resolves DST: minutes are counted between two instants (23/25-hour days), and local
+times are converted with `zoneinfo`. Rejected: a fixed 1,440-minute local day, which breaks
+on DST days.
+
+**D20. Unit-local schedules for overlap-safe reproducibility.** A unit depends only on its
+own streams plus the previous night's wake time (recomputed). Outages are clipped at the unit
+end. The upload schedule extends one hour past it, so the night's sleep is delivered after
+waking. Trade-off: no outage spans two units, so the maximum delay is under one day.
+
+**D21. Global delivery order via a heap with a safe release bound.** No unit delivers before
+its own start, so after each date, events delivered before the earliest next-unit start are
+released, and the rest is flushed at the end. Memory is roughly one day of events. Tested:
+ordering, delivery after event completion, nothing lost at the end.
+
+**D22. Envelope separates delivery metadata from the immutable event.**
+`{delivered_at, metric, event}`. Duplicates repeat the identical event. Three latencies are
+defined separately: simulated device delay, historical data age (a backfill artifact), and
+pipeline ingestion latency. Open for Step 4: whether to store `delivered_at` as a column.
+
+**D23. Sleep is recorded only for nights worn throughout.** This avoids modelling partial
+hypnograms. Unworn nights still happen physiologically, but produce no sleep data.
+
+**D24. Tests split into deterministic invariants and pooled statistical checks.**
+14 correctness tests must hold for every event. 6 plausibility tests check population
+tendencies with broad bounds. Mutation-checked: removing the midnight split, ignoring
+outages, flattening workout sampling, or dropping the final flush each fails a test.
+
+**D25. Run profiles are lightweight by default.** small 10×7 (129k events, 2.4 s),
+medium 50×30 (2.6M, 46 s), large 100×60 (about 10.5M, benchmark only). Throughput is about
+55k events/s. pytest 9.1.1 is the only dev dependency, and the generator uses no runtime
+dependencies. The system tz database in `python:3.13.18-slim` is used, with no `tzdata` package.
+
+## Pre-submission checklist
+
+- [ ] Verify the literature references in README "Parameters and sources" (cited from memory
+      by AI, not yet checked against the sources).
+- [ ] Keep the measured generator results in the final README, especially the sampling-bias
+      experiment: naive mean HR 85.4 bpm vs minute-bucketed 74.8 bpm (small profile, seed 42,
+      end date 2026-10-26). Re-measure on the lake in Step 5 (Q5).
+- [ ] Re-run the measured numbers (profiles, resources) after the final changes.
+
 ## AI corrections
 
 | Where | What AI did | Correction |
@@ -150,3 +201,9 @@ check failed.
 | Intervals | Query sketches ignored intervals overlapping the range edges | Human: added overlap and clipping rules plus max interval length for pruning (D9). |
 | Sort order | Implied the declared sort order would speed up per-user scans | Human: declared order is not physical layout. To be measured in the deep dive (D14). |
 | Night date | Did not state the overnight-sleep assumption | Human: documented, naps and shift work out of scope (D10). |
+| Generator model | Proposed a cross-day effect (bad sleep raises the next day's resting HR) | Human: unnecessary complexity. Removed (D18). |
+| DST | Proposed a fixed 1,440-minute local day | Human: inconsistent with DST. Switched to wake-to-wake units in UTC instants (D19). |
+| Reproducibility | Did not define how outages and pending events cross day boundaries | Human: required overlap-safe semantics. Unit-local schedules plus a heap release bound (D20, D21). |
+| Delivery metadata | Mixed delivery time into event handling, and conflated backfill age with latency | Human: separate envelope, and three distinct latencies (D22). |
+| Tests | Proposed per-user statistical assertions | Human: split deterministic invariants from pooled plausibility checks (D24). |
+| Literature numbers | Attributed ranges to "literature" without references | Human: added references, separated D/L/S sources (README). |

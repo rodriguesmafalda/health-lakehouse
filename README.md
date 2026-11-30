@@ -3,7 +3,7 @@
 AI-queryable health data system: synthetic wearable events → Kafka → Spark Structured
 Streaming → Iceberg (Parquet) on S3-compatible storage → Spark SQL.
 
-> Work in progress: stack compatibility (Step 0) and data model (Step 1). Architecture,
+> Work in progress: stack compatibility (Step 0), data model (Step 1), generator (Step 2). Architecture,
 > decisions and trade-offs are documented here as components land; see [DECISIONS.md](DECISIONS.md).
 
 ## Data model
@@ -139,11 +139,124 @@ Apple Watch plus polysomnography). The dataset is not needed at runtime and is n
 | Sleep stages wake, N1, N2, N3, REM, one lab night with an 8 h sleep opportunity | 30 s scoring epochs (sleep-study standard, not stated on the page), multiple nights per user, nightly variation |
 | Timestamps relative to recording start, no clock time or time zone | Absolute times, per-user time zones and DST, device-off periods, late sync |
 
-### Generation profiles
+## Generator
 
-The default profile is small so reviewers can start and query the system in minutes.
-Larger volumes are a configuration choice for benchmarking, not the default. Exact profile
-sizes are set and measured in the generator step.
+Pure Python 3.13, standard library only ([generator/](generator/)). It produces a coherent,
+correlated day for each synthetic user. The output is plausible synthetic data, not a
+physiological simulator, and not clinically validated.
+
+```bash
+# JSON lines to stdout (default: small profile, seed 42, ending yesterday)
+docker run --rm -v "$PWD/generator":/app -w /app python:3.13.18-slim python main.py --end-date 2026-10-26 > events.jsonl
+# Tests: deterministic correctness + statistical plausibility
+docker run --rm -v "$PWD/generator":/app -w /app python:3.13.18-slim sh -c "pip install -q -r requirements-dev.txt && python -m pytest"
+```
+
+Flags (or `GEN_*` env vars): `--profile small|medium|large`, `--users`, `--days`, `--seed`,
+`--end-date`, `--output`.
+
+### Two layers
+
+1. **Physiology ([physiology.py](generator/physiology.py)): what happened.** Per user and local
+   date: a sleep window, a minute timeline (`rest` by default, walking bouts, an optional
+   workout, then `sleep`), a sleep hypnogram, per-minute step cadence, and an underlying heart
+   rate that follows the activity with a short lag. All three metrics come from the same timeline.
+2. **Device ([device.py](generator/device.py)): what was recorded, and when it arrived.** The
+   watch is off during a daily charging window and on some nights, and records nothing then.
+   While worn it samples heart rate irregularly (denser during workouts, about 5% of readings
+   dropped), emits contiguous step intervals including zeros, and records sleep only for nights
+   worn throughout. Connectivity outages **do not stop recording**: they delay upload until
+   reconnection. Occasionally an upload batch is sent twice.
+
+Physiology never depends on device settings. Each (user, date, concern) has its own seeded
+random stream, and a test checks this independence.
+
+### Generation unit, day boundaries and DST
+
+- A unit is one user and local date d, **from waking on d to waking on d+1**. The night
+  belongs to the date the user went to bed (consistent with `night_date`). The unit's start
+  is the previous night's wake time, recomputed from that night's own random stream.
+- All instants are UTC epoch seconds on a whole-minute grid. Local wall-clock times (bedtime,
+  workout, charging) are converted with `zoneinfo`, so DST days have 23 or 25 hours of minutes
+  rather than a fixed 1,440.
+- Everything that could cross into the next unit is confined to its own unit: outages are
+  clipped at the unit end, and the upload schedule extends one hour past it so the night's
+  sleep (uploaded after waking) is delivered. A unit's events, delivery times and duplicates
+  therefore depend only on (seed, user, date). Overlapping date ranges produce identical
+  events for shared dates, and adding users does not change existing ones (tested).
+
+### Delivery order and envelope
+
+- Output is globally ordered by simulated `delivered_at`. A unit only delivers after its own
+  start, so after generating date d for all users, everything delivered before the earliest
+  wake on d+1 is released from a heap. The remainder is flushed at the end (tested).
+- Each line is an envelope. `event` is the immutable health record (table row minus
+  `ingested_at`). `delivered_at` is delivery metadata. Duplicate uploads repeat the identical
+  `event` with a later `delivered_at`.
+
+```json
+{"delivered_at":"2026-10-20T14:28:11.000000Z","metric":"heart_rate","event":{"event_id":"6b509be1-...","user_id":"user-0004","event_time":"2026-10-20T14:15:22.839000Z","utc_offset_minutes":120,"bpm":84,"activity_context":"rest"}}
+```
+
+Three different latencies, kept apart:
+
+| Latency | Definition | Meaning |
+|---|---|---|
+| Simulated device delay | `delivered_at − event end` | Modelled behaviour: sync interval, outages. Kept in the envelope (step 3: a Kafka header). |
+| Historical data age | publish time − event time | An artifact of backfilling past dates. Not a pipeline metric. |
+| Pipeline ingestion latency | `ingested_at − Kafka record timestamp` | Real latency of this system. The Kafka timestamp stays the actual produce time. |
+
+The Iceberg tables do not store `delivered_at` yet. Whether to keep it as a column for
+late-arrival analysis is decided in the ingestion step.
+
+### Run profiles (measured, Python 3.13, arm64 laptop)
+
+| Profile | Users × days | Events | heart_rate / steps / sleep_stages | Duplicates | Time |
+|---|---|---|---|---|---|
+| `small` (default) | 10 × 7 | 129,140 (34 MB JSON) | 110,161 / 17,508 / 1,471 | 602 | 2.4 s |
+| `medium` | 50 × 30 | 2,637,526 | 2,232,648 / 373,261 / 31,617 | 13,385 | 46 s |
+| `large` | 100 × 60 | ≈10.5 M (estimate) | | | ≈3.5 min |
+
+Throughput is about 55k events/s on a single core. `large` exists for benchmarking only.
+
+### Parameters and sources
+
+**D** = observed in PhysioNet sleep-accel. **L** = literature (references below).
+**S** = engineering assumption chosen for plausibility.
+
+| Parameter | Value | Source |
+|---|---|---|
+| Sleep stage labels | wake, n1, n2, n3, rem | D, [1] |
+| Steps as counts per bin, HR as timestamped bpm readings | | D |
+| Sleep epoch | 30 s | [1] (not stated by the dataset page) |
+| Sleep cycles | ~90 min (70–110), N3 concentrated early, REM late, N1 small | [2] |
+| Sleep need | 6.5–8.5 h per user, ±0.6 h nightly, clamped 5–10 h | [3]; dataset lab night: 8 h opportunity (D) |
+| Max heart rate | 208 − 0.7 × age | [4] |
+| Workout heart rate | resting + 65% of heart-rate reserve (max − resting) | [7] (reserve concept); 65% is S |
+| Walking cadence | ~100 steps/min | [6] |
+| Daily steps by activity level | low ≈ 5k, medium ≈ 9.5k, high ≈ 13k (emergent) | bands in [5] |
+| Resting heart rate | 50–80 bpm per user | S |
+| Activity offsets | rest +5, walk +25, sleep −8 bpm, stage offsets, circadian ±3 bpm (low ~04:00) | S |
+| Running cadence | ~160 steps/min | S |
+| HR sampling | sleep/rest ~60 s, walk ~30 s, workout ~5 s, each ×0.5–1.5, 5% dropped | S (dataset page does not state rates) |
+| Step bins | 1–10 min, contiguous while worn, zeros included | S (real devices often omit zeros) |
+| Device | charge 30–90 min/day, nights worn with p 0.7–1.0, 0–1.5 outages/day (30 min–12 h), upload every 5–15 min, 0.5% duplicate batches | S |
+
+References (cited from memory, to be verified before submission):
+
+1. Berry RB et al. *The AASM Manual for the Scoring of Sleep and Associated Events.* American Academy of Sleep Medicine.
+2. Carskadon MA, Dement WC. "Normal Human Sleep: An Overview." In Kryger MH, Roth T, Dement WC (eds), *Principles and Practice of Sleep Medicine.*
+3. Hirshkowitz M et al. "National Sleep Foundation's sleep time duration recommendations: methodology and results summary." *Sleep Health* 2015;1(1):40–43.
+4. Tanaka H, Monahan KD, Seals DR. "Age-predicted maximal heart rate revisited." *J Am Coll Cardiol* 2001;37(1):153–156.
+5. Tudor-Locke C, Bassett DR Jr. "How many steps/day are enough? Preliminary pedometer indices for public health." *Sports Med* 2004;34(1):1–8.
+6. Tudor-Locke C et al. "How fast is fast enough? Walking cadence (steps/min) as a practical estimate of intensity in adults: a narrative review." *Br J Sports Med* 2018;52(12):776–788.
+7. Karvonen MJ, Kentala E, Mustala O. "The effects of training on heart rate; a longitudinal study." *Ann Med Exp Biol Fenn* 1957;35(3):307–315.
+
+### Simplifications (deliberate)
+
+No cross-day physiological effects. One workout at most per day. No naps. One device per
+user. Sleep is recorded only for nights worn throughout (no partial nights). No conflicting
+payloads are generated (ingestion tests craft them directly). No live mode yet (step 3).
 
 ## Prerequisites
 

@@ -5,3 +5,6 @@ __pycache__/
 .DS_Store
 # Reference dataset is never committed or needed at runtime.
 data/
+
+# Generator output
+*.jsonl
