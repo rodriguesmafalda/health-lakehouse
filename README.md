@@ -4,7 +4,8 @@ AI-queryable health data system: synthetic wearable events → Kafka → Spark S
 Streaming → Iceberg (Parquet) on S3-compatible storage → Spark SQL.
 
 > Work in progress: stack compatibility (Step 0), data model (Step 1), generator (Step 2),
-> Kafka publishing (Step 3), Spark ingestion (Step 4), query layer (Step 5), HTTP API (Step 6). Architecture,
+> Kafka publishing (Step 3), Spark ingestion (Step 4), query layer (Step 5), HTTP API (Step 6),
+> natural-language querying (Step 7). Architecture,
 > decisions and trade-offs are documented here as components land; see [DECISIONS.md](DECISIONS.md).
 
 ## Data model
@@ -102,10 +103,16 @@ Columns are nullable in the table. The rules above are the contract, enforced in
 ### Query rules
 
 - **Heart-rate averages are minute-bucketed:** first average the readings within each
-  minute, then average the minutes. This stops dense workout sampling (~every 5 s vs ~1/min
-  at rest) from dominating a naive `AVG(bpm)`. It is **not** a true time-weighted average:
-  a minute with one reading counts as much as a minute with twelve, and gaps longer than a
-  minute are skipped, not weighted. Q5 compares it with the naive average.
+  minute, then average the minutes. This stops dense workout sampling (~every 5 s vs every few
+  minutes otherwise) from dominating a naive `AVG(bpm)`. It **reduces the sampling bias but
+  does not eliminate it** when background readings are sparse: a minute with one reading counts
+  as much as a minute with twelve, and minutes without a reading (most rest and sleep minutes)
+  are skipped, not weighted, so workouts remain over-represented (measured under "Generator").
+  It is not a time-weighted average. Q5 compares it with the naive average.
+  Possible future improvements, not implemented: time-weighted estimation (weight each reading
+  by the time it represents), bounded interpolation (carry a reading forward for at most a few
+  minutes), and explicit missing-data handling (report the observed fraction of each period
+  and leave longer gaps unestimated).
 - **Interval overlap:** an interval overlaps `[from, to)` when `start < to AND end > from`.
   Range totals clip each interval to the range. Steps are prorated by the overlapping
   fraction, which **assumes steps are spread uniformly within the interval** (an approximation
@@ -128,18 +135,40 @@ not a description of the files: small streaming commits produce many small, over
 files, so per-user file skipping is not assumed. The storage deep dive measures file layout
 and pruning before and after compaction. Bucketing by `user_id` was rejected at this scale.
 
-### Reference dataset vs simulation assumptions
+### How far the synthetic data is grounded in real measurements
 
-The generator's assumptions are informed by
-[PhysioNet sleep-accel 1.0.0](https://physionet.org/content/sleep-accel/1.0.0/) (31 subjects,
-Apple Watch plus polysomnography). The dataset is not needed at runtime and is not included.
+The generator's parameters were **not** fitted to real data:
 
-| Observed in the reference dataset | Simulation assumption (not from the dataset) |
-|---|---|
-| Heart rate from the watch's optical sensor, in bpm, timestamped per reading | Heart-rate sampling intervals (not stated by the dataset), workout bursts, `activity_context` labels |
-| Steps as counts per bin ("this timestamp to next timestamp"), over 7–14 days of normal life | Bin lengths, contiguous intervals with explicit zeros (real devices often omit zeros), daytime activity and workouts |
-| Sleep stages wake, N1, N2, N3, REM, one lab night with an 8 h sleep opportunity | 30 s scoring epochs (sleep-study standard, not stated on the page), multiple nights per user, nightly variation |
-| Timestamps relative to recording start, no clock time or time zone | Absolute times, per-user time zones and DST, device-off periods, late sync |
+- They were set from the PhysioNet dataset's documented *formats*, general physiology literature
+  (now verified, see below) and engineering assumptions.
+- After implementation, a separate exploratory analysis compared the generator's output with
+  two real datasets: [analysis/REPORT.md](analysis/REPORT.md). The two datasets are
+  [PhysioNet sleep-accel 1.0.0](https://physionet.org/content/sleep-accel/1.0.0/) (31 subjects,
+  Apple Watch plus one in-lab polysomnography night) and
+  [PAMAP2](https://archive.ics.uci.edu/dataset/231/pamap2+physical+activity+monitoring)
+  (9 subjects, chest-strap heart rate during scripted activities).
+- Neither dataset is needed at runtime or committed. The generator does not reproduce any
+  real subject.
+
+Results of the first comparison (original generator):
+
+- **Supported:** sleep heart-rate level, sleep onset latency, N3 and REM shares, REM latency
+  (centre), explicit zero-step bins, daily-step level, dense sampling during exercise, and heart
+  rate rising with activity intensity.
+- **Contradicted:** sleep fragmentation, sleep-stage heart-rate offsets, step-bin length,
+  background heart-rate sampling, a single workout intensity for every type, and between-person
+  variability.
+- **Not evaluable with these datasets:** time zones and DST, delivery delays and duplicates,
+  multi-night variation, free-living workouts, and older or clinical populations.
+
+The generator was then updated once to address the contradicted items, aiming at
+**consumer-wearable** data rather than the polysomnography night, and the analysis was rerun.
+The before/after table, and the discrepancies deliberately left in place, are in
+[analysis/REPORT.md](analysis/REPORT.md#generator-update-and-second-comparison). The update was
+informed by the observations, not fitted to them.
+
+Both datasets are small convenience samples with specific devices and protocols. Nothing here
+implies clinical validity or population representativeness.
 
 ## Generator
 
@@ -165,9 +194,10 @@ Flags (or `GEN_*` env vars): `--profile small|medium|large`, `--users`, `--days`
    rate that follows the activity with a short lag. All three metrics come from the same timeline.
 2. **Device ([device.py](generator/device.py)): what was recorded, and when it arrived.** The
    watch is off during a daily charging window and on some nights, and records nothing then.
-   While worn it samples heart rate irregularly (denser during workouts, about 5% of readings
-   dropped), emits contiguous step intervals including zeros, and records sleep only for nights
-   worn throughout. Connectivity outages **do not stop recording**: they delay upload until
+   While worn it samples heart rate irregularly (a sparse per-user background of a few minutes,
+   dense during workouts, about 5% of readings dropped), emits contiguous step intervals
+   including zeros (fixed 10-minute clock bins or variable 1-10 minute intervals, depending on
+   the simulated device), and records sleep only for nights worn throughout. Connectivity outages **do not stop recording**: they delay upload until
    reconnection. Occasionally an upload batch is sent twice.
 
 Physiology never depends on device settings. Each (user, date, concern) has its own seeded
@@ -204,52 +234,99 @@ The four timestamps and their latencies are defined under "Kafka publishing".
 
 ### Run profiles (measured, Python 3.13, arm64 laptop)
 
+Updated generator (counts include duplicate uploads):
+
 | Profile | Users × days | Events | heart_rate / steps / sleep_stages | Duplicates | Time |
 |---|---|---|---|---|---|
-| `small` (default) | 10 × 7 | 129,140 (34 MB JSON) | 110,161 / 17,508 / 1,471 | 602 | 2.4 s |
-| `medium` | 50 × 30 | 2,637,526 | 2,232,648 / 373,261 / 31,617 | 13,385 | 46 s |
-| `large` | 100 × 60 | ≈10.5 M (estimate) | | | ≈3.5 min |
+| `small` (default) | 10 × 7 | 55,154 (15 MB JSON) | 38,136 / 11,861 / 5,157 | 120 | 1.1 s |
+| `medium` | 50 × 30 | 1,049,835 (292 MB JSON) | 667,309 / 272,516 / 110,010 | 4,796 | 22 s |
+| `large` | 100 × 60 | ≈4.2 M (estimate) | | | ≈1.5 min |
 
-Throughput is about 55k events/s on a single core. `large` exists for benchmarking only.
+Original generator (historical): small 129,140 events (110,161 / 17,508 / 1,471, 602
+duplicates, 2.4 s); medium 2,637,526 (46 s). Heart-rate volume fell about 65% (sparse
+background sampling); sleep segments rose about 3.5× (fragmented nights); steps fell about 30%
+(fixed 10-minute bins for some devices).
+
+Throughput is about 50k events/s on a single core. `large` exists for benchmarking only.
+
+### Datasets in the running stack
+
+All three were loaded on 2026-12-01 into fresh volumes (no original-generator events exist in
+them), with the updated generator as committed in `d47c80f` (source hash `0a2e7709a95a`, verified
+identical to the code that generated them) (SHA-256 prefix of `generator/{device,main,physiology,profiles,publisher}.py`
+concatenated). Reconciled with [scripts/reconcile.py](scripts/reconcile.py).
+
+| Dataset | Topics → namespace | Configuration | Unique events | Reconciliation |
+|---|---|---|---|---|
+| Demonstration | `health.*` → `lake.health` | live, small (10 users), seed 42, 7 days of history from 2026-11-24, stopped after a few minutes of real time | 50,358 | Kafka distinct valid ids = table ids, 0 duplicates |
+| Evaluation | `eval.*` → `lake.eval` | backfill, small, seed 42, local dates 2026-10-20..26 | 55,034 | As above, and table ids **equal** the ids the generator produces for this configuration |
+| Benchmark | `bench.*` → `lake.bench` | backfill, medium (50 × 30), seed 42, end 2026-10-26 | 1,045,039 | As above, including equality with the generator's ids |
 
 ### Parameters and sources
 
-**D** = observed in PhysioNet sleep-accel. **L** = literature (references below).
-**S** = engineering assumption chosen for plausibility.
+Source of each parameter as **implemented**:
 
-| Parameter | Value | Source |
-|---|---|---|
-| Sleep stage labels | wake, n1, n2, n3, rem | D, [1] |
-| Steps as counts per bin, HR as timestamped bpm readings | | D |
-| Sleep epoch | 30 s | [1] (not stated by the dataset page) |
-| Sleep cycles | ~90 min (70–110), N3 concentrated early, REM late, N1 small | [2] |
-| Sleep need | 6.5–8.5 h per user, ±0.6 h nightly, clamped 5–10 h | [3]; dataset lab night: 8 h opportunity (D) |
-| Max heart rate | 208 − 0.7 × age | [4] |
-| Workout heart rate | resting + 65% of heart-rate reserve (max − resting) | [7] (reserve concept); 65% is S |
-| Walking cadence | ~100 steps/min | [6] |
-| Daily steps by activity level | low ≈ 5k, medium ≈ 9.5k, high ≈ 13k (emergent) | bands in [5] |
-| Resting heart rate | 50–80 bpm per user | S |
-| Activity offsets | rest +5, walk +25, sleep −8 bpm, stage offsets, circadian ±3 bpm (low ~04:00) | S |
-| Running cadence | ~160 steps/min | S |
-| HR sampling | sleep/rest ~60 s, walk ~30 s, workout ~5 s, each ×0.5–1.5, 5% dropped | S (dataset page does not state rates) |
-| Step bins | 1–10 min, contiguous while worn, zeros included | S (real devices often omit zeros) |
-| Device | charge 30–90 min/day, nights worn with p 0.7–1.0, 0–1.5 outages/day (30 min–12 h), upload every 5–15 min, 0.5% duplicate batches | S |
+- **F** = a format fact from the PhysioNet documentation or files
+- **L** = verified literature (references below)
+- **S** = engineering assumption
 
-References (cited from memory, to be verified before submission):
+The last column is the **empirical check** from [analysis/REPORT.md](analysis/REPORT.md)
+after the update. **E** marks values informed by those observations: they remain engineering
+choices, not fitted estimates.
 
-1. Berry RB et al. *The AASM Manual for the Scoring of Sleep and Associated Events.* American Academy of Sleep Medicine.
-2. Carskadon MA, Dement WC. "Normal Human Sleep: An Overview." In Kryger MH, Roth T, Dement WC (eds), *Principles and Practice of Sleep Medicine.*
-3. Hirshkowitz M et al. "National Sleep Foundation's sleep time duration recommendations: methodology and results summary." *Sleep Health* 2015;1(1):40–43.
-4. Tanaka H, Monahan KD, Seals DR. "Age-predicted maximal heart rate revisited." *J Am Coll Cardiol* 2001;37(1):153–156.
-5. Tudor-Locke C, Bassett DR Jr. "How many steps/day are enough? Preliminary pedometer indices for public health." *Sports Med* 2004;34(1):1–8.
-6. Tudor-Locke C et al. "How fast is fast enough? Walking cadence (steps/min) as a practical estimate of intensity in adults: a narrative review." *Br J Sports Med* 2018;52(12):776–788.
-7. Karvonen MJ, Kentala E, Mustala O. "The effects of training on heart rate; a longitudinal study." *Ann Med Exp Biol Fenn* 1957;35(3):307–315.
+| Parameter | Value | Source | Empirical check (updated generator) |
+|---|---|---|---|
+| Sleep stage labels | wake, n1, n2, n3, rem | F | Matches (PhysioNet's old stage 4 merges into N3) |
+| HR as timestamped bpm readings, steps as counts per bin | | F | Matches |
+| Sleep epoch | 30 s | F (observed in the label files) | Matches |
+| Sleep cycles | ~90 min (65–130), N3 early, REM late | S (book reference [2] not verified) | N3/REM shares, REM latency centre supported |
+| Sleep fragmentation | stage bouts mean 8–10 min; brief wake 0.5–2 min (p 0.1–0.3 by user), brief N1 0.5–1 min (p 0.5) | S, E | N1 share, WASO, transitions close. Awakenings 8 vs PSG 12, kept lower on purpose (assumed consumer staging, not verified). |
+| Sleep need | 6.5–8.5 h per user, ±0.6 h nightly, clamped 5–10 h | L [3] (7–9 h recommended for adults) | Not evaluable (lab protocol) |
+| Max heart rate | 208 − 0.7 × age | L [4] | Not evaluated |
+| Workout heart rate | resting + fraction of HR reserve: cycling 0.55, running 0.75, strength 0.45, × personal effort 0.85–1.15 | L [4, 7] concept; type order E (PAMAP2); values and strength S | Differentiated by type. Absolute PAMAP2 values not copied. |
+| Walking cadence | ~100 steps/min, per bout 70–125 | L [6], S | Not directly evaluable (10-min bins) |
+| Walking bouts | median 6 min (2–30), mean 6/10/14 per day by activity level | S, E | Fewer tiny and saturated 10-min bins than before |
+| Daily steps by activity level | emergent, median ≈ 6.7k in the demo sample | L [5] bands | Inside the 5k–10k band, a little below PhysioNet's 9k |
+| Resting heart rate | N(64, 9) per user, clamped 45–95 | S, E | Population SD ≈ 9 as observed (10-user sample: 6) |
+| Within-person variation | daily offset N(0, 2) bpm, per-minute noise SD 1.5 | S | Not separately evaluable |
+| Activity offsets | rest +5, walk +32, sleep −8 bpm, circadian ±3 bpm | S, E (walk) | Direction supported, walk raised moderately |
+| Sleep-stage HR offsets | wake +3, N1 +1, N2 0, N3 0, REM +2 | E | Small offsets as observed. Real N3 slightly above N2 not copied. |
+| Running cadence | ~160 steps/min | S | Not evaluable |
+| HR sampling | per-user background 180–420 s, walk half, workout 5 s; each gap × 0.25–1.75; 5% dropped | E (background), S | Matches the ambulatory background. Unlabelled dense bursts not modelled. |
+| Step bins | per device: fixed 10-min local-clock bins or variable 1–10 min; split at non-wear, midnight, unit boundary; zeros included | F/D (PhysioNet export), S (mix) | Fixed bins match that export. Zeros supported. |
+| Device | charge 30–90 min/day, nights worn with p 0.7–1.0, 0–1.5 outages/day, upload every 5–15 min, 0.5% duplicate batches | S | Not evaluable |
+
+References, verified against PubMed on 2026-12-01 except the two books:
+
+1. Berry RB et al. *The AASM Manual for the Scoring of Sleep and Associated Events.* American Academy of Sleep Medicine. (book, not verified)
+2. Carskadon MA, Dement WC. "Normal Human Sleep: An Overview." In *Principles and Practice of Sleep Medicine.* (book chapter, not verified)
+3. Hirshkowitz M et al. *Sleep Health* 2015;1(1):40–43. PMID 29073412.
+4. Tanaka H, Monahan KD, Seals DR. *J Am Coll Cardiol* 2001;37(1):153–156. PMID 11153730.
+5. Tudor-Locke C, Bassett DR Jr. *Sports Med* 2004;34(1):1–8. PMID 14715035.
+6. Tudor-Locke C et al. *Br J Sports Med* 2018;52(12):776–788. PMID 29858465.
+7. Karvonen MJ, Kentala E, Mustala O. *Ann Med Exp Biol Fenn* 1957;35(3):307–315. PMID 13470504.
+8. Walch O, Huang Y, Forger D, Goldstein C. *Sleep* 2019;42(12). PMID 31579900 (the PhysioNet dataset's paper).
 
 ### Measured result to keep: workout sampling bias
 
-Small profile (seed 42, end date 2026-10-26): naive mean heart rate **85.4 bpm** vs
-minute-bucketed mean **74.8 bpm**. Dense workout sampling appears to inflate the naive average by about
-10.6 bpm (the minute-bucketed mean is an alternative estimator, not ground truth). Re-measured on the lake in the query step (Q5).
+Small profile, seed 42, end date 2026-10-26, unique events. The "simulated true mean" is the
+generator's underlying heart rate averaged over every worn minute. It exists only because the
+data is synthetic.
+
+| Generator | Naive mean (all readings) | Minute-bucketed mean | Simulated true mean | Readings per minute (workout / rest) |
+|---|---|---|---|---|
+| Original (historical) | 85.4 bpm | 74.8 bpm | 74.4 bpm | 11.3 / 1.1 |
+| Updated | 100.2 bpm | 81.7 bpm | 77.7 bpm | 11.4 / 1.0 (but only ~1 rest minute in 5 has a reading) |
+
+- Dense workout sampling inflates the naive average in both versions, now by about 22 bpm.
+- With the original 60-s background almost every worn minute had a reading, so minute buckets
+  were close to the true mean. With sparse background sampling, minutes without a reading are
+  skipped, workout minutes keep full weight, and the minute-bucketed mean overstates by
+  about 4 bpm. It still removes most of the bias, but it is not a time-weighted average.
+- Q5's definition is unchanged. Time-weighted estimation, bounded interpolation and explicit
+  missing-data handling are possible future improvements (see "Query rules"). The natural-
+  language layer is told to describe averages as minute-bucketed estimates, not time-weighted
+  means.
 
 ### Simplifications (deliberate)
 
@@ -352,6 +429,23 @@ a guarantee the idempotent sink does not already give.
   can collide in metric names. That is harmless here, since no topic differs only by those characters.
 
 ### Measured end-to-end generation and publishing throughput (arm64 laptop, Podman, Kafka 4.2.2)
+
+**Updated generator (2026-12-01).** Method: the generator's own publisher summary (acked
+messages and wall time from first send to last acknowledgement), 3 partitions per topic,
+isolated topic prefixes, fresh volumes, nothing else running except Kafka, SeaweedFS and the catalog.
+
+| Run | Workload | Messages | Time | Rate | Result |
+|---|---|---|---|---|---|
+| Backfill `small` to `eval.*` | 10 users × 7 days, seed 42, end 2026-10-26 | 55,154 | 1.1 s | 49k msg/s | 0 failed, 0 undelivered |
+| Backfill `medium` to `bench.*` | 50 users × 30 days, seed 42, end 2026-10-26 | 1,049,835 | 21.6 s | 48.5k msg/s | 0 failed, 0 undelivered |
+| Live `small` to `health.*` | 7 days of history, then real time | 50,676 | 272 s run (SIGTERM) | real-time paced | 0 failed, 0 undelivered |
+
+Messages per second are about the same as before because publishing is still bound by
+generation (about 50k events/s on one core). The updated workload has fewer, relatively more
+sleep-heavy messages per user-day, so the same rate covers about 2.3× more simulated time.
+Peak memory: generator 57 MiB, Kafka about 520-590 MiB.
+
+**Historical, original generator (before D63).** Kept for reference: different workload (about 2.3× more events per user-day, mostly heart-rate readings), so not directly comparable with the table above.
 
 These figures cover generating events and publishing them, end to end. This is not an isolated
 Kafka throughput benchmark.
@@ -492,11 +586,30 @@ device delay, Iceberg scan metrics for the lookup and the MERGE, and seconds per
   starting, so the design does not rely on it. Each stop is bounded by
   `spark.sql.streaming.stopTimeout` (30 s), within the 75 s `stop_grace_period`. Measured
   stops took 0.0–0.1 s.
-- **Python is PID 1.** The container runs `python3 ingest.py`, and PySpark launches the JVM
+- **Python is PID 1.** The container runs `python ingest.py` (Python 3.13), and PySpark launches the JVM
   as a child. With `spark-submit` as PID 1, SIGTERM reached the JVM, the Python handler never
   ran, and Python's stderr was merged into the JVM's stdout.
 
 ### Measured (arm64 laptop, Podman, Docker VM 7.7 GB / 4 CPU)
+
+**Updated generator (2026-12-01).** Method: `INGEST_TRIGGER=availableNow` on a fresh checkpoint
+and empty namespace; time from "ingest started" to the last batch log line; phase split from the
+per-batch `seconds` field; memory from `docker stats` sampled every 2 s. Default 100k max offsets
+per trigger, 3 metric queries running concurrently.
+
+| Run | Kafka rows | Inserted | Query time | Rate | Notes |
+|---|---|---|---|---|---|
+| small → `lake.eval` | 55,154 | 55,034 | 13 s | ~4k rows/s | One batch per metric, so fixed per-batch cost dominates. Inserted = records − 120 duplicate uploads, 0 rejected, 0 conflicts. |
+| medium → `lake.bench` | 1,049,835 | 1,045,039 | 44 s | ~24k rows/s | 12 batches, mean 7.7 s, max 15.3 s. Inserted = records − 4,796 duplicate uploads. |
+| live → `lake.health`, history republished by a generator restart | 101,403 | 50,358 | | | The restart re-sent the 7-day history. All copies were absorbed as duplicates, 0 conflicts. |
+
+Medium time split: read + validate 45%, dedupe statistics 18%, lookup 9%, MERGE 22%. Peak
+memory: ingestion 1.8 GiB (1.5 GiB driver heap), Kafka 0.5 GiB, catalog 0.2 GiB, SeaweedFS
+0.16 GiB. Versus the historical medium run (2.64 M rows, 28 batches, ~26k rows/s): the rate per
+row is similar, but the workloads differ in size and mix (sleep rows are now about 10% of
+rows instead of about 1%), so this is not a like-for-like throughput comparison.
+
+**Historical, original generator (before D63).** Kept for reference: different workload (about 2.3× more events per user-day, mostly heart-rate readings), so not directly comparable with the table above.
 
 | Run | Kafka rows | Inserted | Query time | Rate | Notes |
 |---|---|---|---|---|---|
@@ -603,6 +716,47 @@ Every query filters the **raw UTC timestamp** with the offset-widened range
 
 ### Results on the actual Iceberg data
 
+**Updated generator (2026-12-01).** `lake.health`: 10 users, live small profile, local dates
+2026-11-24..12-01. At measurement: heart rate 35,457 rows in 13 files, steps 10,616 rows in
+16 files, sleep 4,231 rows in 5 files. Method: `docker compose run --rm query ...`, one run
+each; times are planning plus execution in the query container's local Spark session, not
+Spark startup. Ingestion was running (idle) at the same time.
+
+| Query | Example | Rows | Time | Files selected | Rows scanned |
+|---|---|---|---|---|---|
+| q1 | user-0001, 11-24..11-30 | 6 | 4.9 s | 7 | 30,239 |
+| q2 | user-0001, 11-28..12-02 | 5 | 4.5 s | 5 | 6,586 |
+| q2b | user-0001, 44.5 min window | 1 | 5.4 s | 1 | 866 |
+| q3 | user-0003, night 11-27 | 1 | 4.8 s | 7 | 5,319 |
+| q4 | 7 nights | 10 | 4.7 s | 10 | 8,462 |
+| q5 | all users, 7 days | 10 | 6.4 s | 22 | 70,910 |
+| q6 | all users, 7 days | 70 | 6.1 s | 44 | 92,132 |
+
+Rows scanned fell about 2-3× for heart-rate queries (sparser background sampling) and rose for
+sleep queries (about 3.5× more segments). Times are dominated by fixed per-query overhead at
+this size, so they barely changed.
+
+**Pruning on the actual data** (one local day, user-0001, `hr_readings`, 13 files): the raw
+UTC filter plus `local_date` selected 3 files and 14,513 rows. `local_date` alone selected 10
+files and 30,242 rows. The 3 files skipped in the second case were excluded by Iceberg's
+per-file `user_id` statistics (small live-ingestion files), not by the date. The date filter
+on the derived column still prunes nothing.
+
+**Sampling bias on the lake (Q5, all users, updated generator):**
+
+| Week | Naive mean (all readings) | Minute-bucketed mean | Difference |
+|---|---|---|---|
+| 2026-11-23 | 103.10 bpm | 83.00 bpm | +20.1 bpm |
+| 2026-11-30 (partial) | 108.55 bpm | 83.97 bpm | +24.6 bpm |
+
+Workout minutes average 11.4 readings each, rest and sleep minutes 1.0, but only about one
+rest or sleep minute in five has any reading. Workout minutes are therefore 8.3% of the minute
+buckets in the full week, far more than their share of worn time. Minute bucketing removes
+most of the naive bias but not all of it (see "Measured result to keep" under "Generator" for
+the comparison with the simulated true mean).
+
+**Historical, original generator (before D63).** Kept for reference: different workload (about 2.3× more events per user-day, mostly heart-rate readings), so not directly comparable with the table above.
+
 `lake.health`: 10 users, live small profile, 2026-11-24..30. Heart rate is 108,602 rows in
 25 files, steps 16,804 rows in 12 files, sleep 1,367 rows in 4 files. Times include planning
 and execution, not Spark startup.
@@ -662,8 +816,8 @@ boundary.** There is no authentication. The HTTP port is bound to `127.0.0.1`, a
 Success responses have the same shape for both query endpoints:
 
 ```json
-{"columns":[{"name":"local_date","type":"date"},{"name":"resting_hr_bpm","type":"double"},...],
- "rows":[["2026-11-28",75.74,775,881],...], "row_count":3, "truncated":false, "max_rows":1000,
+{"columns":[{"name":"local_date","type":"date"},{"name":"resting_hr_bpm","type":"double"},"..."],
+ "rows":[["2026-11-28",75.74,775,881],"..."], "row_count":3, "truncated":false, "max_rows":1000,
  "duration_ms":1396, "request_id":"api-a46f...", "template":"q1"}
 ```
 
@@ -746,6 +900,22 @@ stay in the server log.
 
 ### Measured (arm64, Podman, warm Iceberg tables in `lake.health`)
 
+**Updated generator (2026-12-01).** Method: `curl` timing (`time_total`) against
+`127.0.0.1:8000` after restarting Spark Connect and the API; "cold" is the first request of its
+kind after `/health` returned ok (the health check already opened the Spark Connect session).
+Same examples as before.
+
+| Request | First | Warm |
+|---|---|---|
+| `q1` template (7 days, 1 user) | 3.5 s | 0.36-0.62 s (5 runs) |
+| Raw SQL aggregate (2 days) | 0.55 s | 0.21-0.23 s |
+| `/schema` | 0.40 s | 2 ms (cached) |
+| `q6` template (7 days, all users) | 2.3 s | 1.2-1.5 s |
+
+Memory: API 102 MiB, Spark Connect 1.0 GiB, ingestion 1.5 GiB idle.
+
+**Historical, original generator (before D63).** Kept for reference: different workload (about 2.3× more events per user-day, mostly heart-rate readings), so not directly comparable with the table above.
+
 | Request | Cold (first after start) | Warm |
 |---|---|---|
 | `q1` template (7 days, 1 user) | 3.9 s | 0.5–0.8 s |
@@ -770,6 +940,149 @@ stack using about 3.3 GB, and the ingestion container was **OOM-killed** once.
 - The combined load of both stacks does not fit in the VM.
 Running the full stack plus the API needs about 5 GB free for this project. More is needed for a
 local LLM later.
+
+## Natural-language questions (Bonus 2)
+
+`POST /ask` on the same FastAPI service. **Disabled by default.** It reuses the semantic
+metadata served by `/schema`, the trusted query templates, the SQL guard, and the shared
+Spark Connect execution path. There is no second query engine and no second semantic model.
+
+```bash
+# Hosted model (paid API calls):
+LLM_PROVIDER=anthropic LLM_MODEL=claude-opus-5-5 ANTHROPIC_API_KEY=... docker compose --profile api up -d
+# Local model (free, slow on CPU), optional "nl" profile:
+docker compose --profile api --profile nl up -d
+docker compose --profile nl exec ollama ollama pull qwen2.5-coder:3b
+LLM_PROVIDER=openai_compatible LLM_MODEL=qwen2.5-coder:3b LLM_BASE_URL=http://ollama:11434/v1 docker compose --profile api up -d
+
+curl -X POST localhost:8000/ask -H 'content-type: application/json' \
+  -d '{"question": "What was user-0003'"'"'s resting heart rate last week?"}'
+```
+
+### Flow
+
+1. **Prompt.** The system prompt is the `/schema` payload (the `views.sql` conventions, view and
+   column comments, query-file headers) plus rules and three examples. It is identical for every
+   question, so it is cached by the provider. The user message adds `today`, `latest_data_date`
+   (from Iceberg metadata, cached for 5 minutes) and the question.
+2. **Structured output.** The model must return JSON matching an explicit schema:
+   `status` (`query` / `clarify` / `unsupported`), `template_name` + `template_parameters`
+   **or** `sql`, `assumptions`, `message`.
+3. **Validation, never execution of raw model output.**
+   - **Templates (preferred):** the template must exist, and its parameters go through the same
+     `parse_params` as the CLI and `/query/template`. The **trusted template SQL** then runs with
+     bound arguments.
+   - **Raw SQL (fallback):** must pass the SQL guard.
+   - If the plan is unusable (invalid JSON or schema, unknown template, invalid parameters, guard
+     rejection), the model gets **one** repair attempt (`ASK_REPAIR_ATTEMPTS`, default 1) with the
+     reason. Otherwise 422.
+4. **Execution** through the same bounded path as `/query`: row limit, timeout with server-side
+   cancellation, and concurrency slots.
+
+**One deadline** (`ASK_TIMEOUT_S`, default 90 s) covers generation, repair and execution:
+
+- Each model call gets only the remaining time as its client timeout.
+- The query gets what is left after that.
+- LLM calls have their own concurrency limit (`ASK_MAX_CONCURRENT`, default 1, 429 beyond it).
+- Like query slots, question slots are released only when the worker thread returns.
+
+### Response
+
+```json
+{"status": "answered" | "clarification_needed" | "unsupported",
+ "plan": {"kind": "template", "template": "q1", "parameters": {"user": "user-0003", "from": "2026-10-19", "to": "2026-10-25"}}
+       | {"kind": "sql", "sql": "SELECT ..."},
+ "sql": "<exact SQL executed>", "assumptions": ["last week = 2026-10-19 to 2026-10-25"], "message": null,
+ "result": {"columns", "rows", "row_count", "truncated", "duration_ms"},
+ "context": {"today": "2026-10-27", "latest_data_date": "2026-10-27"},
+ "llm": {"provider", "model", "attempts", "latency_ms"}}
+```
+
+The plan, the bound parameters (or the raw SQL) and the context dates make every executed
+query reproducible.
+
+**No conversational answer is generated.** The response contains the plan, the assumptions and
+the actual query results. A second LLM call to phrase an answer is not required by the challenge.
+A check that the answer's numbers appear in the results would not establish factual grounding:
+it cannot detect a value attributed to the wrong user or metric.
+
+### Providers ([api/llm.py](api/llm.py))
+
+| `LLM_PROVIDER` | Client | Structured output |
+|---|---|---|
+| `disabled` (default) | none, `/ask` returns 503 `llm_disabled` | |
+| `anthropic` | Official Anthropic SDK 2.8.0, `beta.messages.create` (model from `LLM_MODEL`, e.g. `claude-opus-5-5`) | `output_config.format` JSON schema. Cached system prompt, adaptive thinking at effort `medium`, server-side refusal fallback (`fallbacks: "default"`), SDK retries off (the API owns the deadline). |
+| `openai_compatible` | `httpx` to `{LLM_BASE_URL}/chat/completions` (Ollama or any compatible host) | `response_format: json_schema` (strict) |
+
+Verified before implementation: the SDK version accepts `output_config`, `system` with
+`cache_control`, `betas`, `fallbacks` and a per-request `timeout`. **The Ollama path is
+configured but not yet exercised against a real model.** Ollama runs CPU-only inside the Docker
+VM (about 3 GB of memory for a 3B model).
+
+Errors keep the API's structured format:
+
+| HTTP | Codes |
+|---|---|
+| 503 | `llm_disabled`, `llm_unavailable` |
+| 504 | `llm_timeout`, `timeout` |
+| 422 | `invalid_model_output`, `generated_sql_rejected` (details include the guard code and the SQL, **not executed**), `invalid_template_parameters`, `llm_refused` |
+
+Provider response bodies, endpoints and keys never appear in responses (tested).
+
+### Analytical rules given to the model
+
+The model is told, among other rules:
+
+- **Prefer templates.**
+- **Heart-rate averages are minute-bucketed;** resting HR means `q1`.
+- **Never turn missing data into zero;** daily steps use `q2` with its `no_data` status.
+- **Sleep uses `sleep_sessions` / `q3` / `q4`,** with `night_date` semantics.
+- **Coverage uses `q6`,** and coverage is observation, not device state.
+- **Raw SQL always includes the widened raw-UTC partition filter.**
+- **Relative periods are defined explicitly:**
+  - "yesterday" = today − 1
+  - "last 7 days" = today − 7 to today − 1
+  - "last week" = the previous Monday–Sunday
+  - "the latest day" = relative to `latest_data_date`, not `today`
+- **Medical interpretation, diagnosis or advice, predictions, writes, and missing metrics** are
+  `unsupported`.
+- **Questions without a user or a resolvable period** are `clarify`.
+
+The model is instructed but not trusted. Template parameters are validated, and raw SQL must
+pass the SQL guard, which reduces risk by rejecting disallowed statements, relations and
+functions. The guard is **not a complete security boundary** (see "SQL validation"): a valid
+query can still be expensive, or answer a different question than the one asked.
+
+### Evaluation
+
+- **Deterministic tests** ([api/tests/test_nl.py](api/tests/test_nl.py), 25 tests): a scripted
+  LLM and a fake engine. They cover:
+  - template and raw-SQL paths
+  - clarify / unsupported pass-through without execution
+  - repair, then rejection
+  - generated `DROP` and unauthorised relations rejected, with the engine never called
+  - invalid template parameters, unknown template
+  - configurable repair attempts
+  - disabled, unavailable, timeout and refusal errors
+  - the deadline bounding the model call and the query, with the slot released afterwards
+  - 429 on question concurrency, question length limit, no leakage of endpoints or keys
+  - prompt construction from the metadata, prompt size bound, the plan schema's template list
+- **Real-model evaluation** ([api/eval/](api/eval/)):
+  - **Data:** 21 cases over an **isolated dataset**, `lake.eval`, loaded by
+    `scripts/load_eval_data.sh` (small profile, seed 42, local dates 2026-10-20..26, `eval.*`
+    topics, own checkpoints).
+  - **Expected results are computed at run time** by executing each case's reference query (a
+    template or reference SQL) on `lake.eval`. Row sets are compared with deterministic ordering
+    and a 0.01 tolerance; scalars use a per-case tolerance.
+  - **Measures reported separately:** structured-output validity, guard acceptance, execution
+    success, analytical correctness, and behaviour (clarify / unsupported / malicious), plus two
+    infrastructure checks (model unavailable, deadline). Every unsuccessful case is listed with
+    its cause.
+  - **Status: pending approval of a paid run.** `--references-only` computes the expected results
+    without any model call; all 12 references execute on the regenerated `lake.eval`. One
+    reference (`latest-day`) returns 0 rows, as it also did before the generator update: the
+    latest local date holds only the final night's sleep, with no `rest` readings. The case is
+    kept unchanged (cases are fixed); an empty result is its expected answer.
 
 ## Prerequisites
 

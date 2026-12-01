@@ -358,6 +358,107 @@ an unrelated stack). Recovery from checkpoints was observed. Completeness was th
 separately: the distinct valid event_ids in the retained Kafka topics equal the table's ids,
 with 0 missing and 0 extra per metric. This is identity only, not payload comparison.
 
+## Step 7: natural-language querying (2026-12-01)
+
+Details are in README "Natural-language questions".
+
+**D55. Python 3.13 everywhere.** The Spark image ran Ubuntu 22.04's Python 3.10 (end of life).
+It now uses Python 3.13 from the deadsnakes PPA in a venv (`PYSPARK_PYTHON` /
+`PYSPARK_DRIVER_PYTHON`), with PySpark taken from `SPARK_HOME` so it matches the JVM exactly.
+PySpark 4.0.5 lists Python 3.9-3.13 as supported. The generator and API images were already
+`python:3.13.18-slim`. Verified: ingestion and analytical suite (51 tests) on 3.13. The 3.10
+compatibility shims (`timezone.utc`) were removed.
+
+**D56. Template-first plans with structured output.** The model returns a JSON plan (explicit
+schema, strict-mode compatible): a template with parameters (validated by the CLI's
+`parse_params`, then the trusted template SQL runs) or raw SQL (must pass the guard). Rejected:
+letting the model write SQL for questions a template answers (templates already encode minute
+bucketing, missing vs zero, clipping and night dates), and validating template SQL with sqlglot
+(it cannot parse the keyword-named markers, and a workaround would weaken validation).
+
+**D57. Two small clients, no framework.** The official Anthropic SDK for Claude (native
+structured outputs, cached system prompt, refusal fallback, SDK retries off), and `httpx` for
+OpenAI-compatible endpoints such as Ollama. Rejected: LangChain/LangGraph, embeddings/RAG
+(the whole schema fits in one prompt), and an OpenAI-compatible shim for Claude.
+
+**D58. One deadline, bounded repair, separate slots.** A single question deadline covers model
+calls (each gets only the remaining time), at most one repair attempt, and the query. LLM calls
+have their own concurrency limit, so a slow model never holds a query slot. Slots are released
+only when worker threads return.
+
+**D59. No generated conversational answer.** The response is the plan, the assumptions, the
+exact SQL and the results. A numbers-appear-in-results check is not grounding (it cannot detect
+values attributed to the wrong user or metric), so no answer text is produced or claimed to be
+verified.
+
+**D60. Evaluation on an isolated, deterministic dataset with computed references.** `lake.eval`
+(seed 42) is loaded through the real pipeline. Expected results are computed by reference
+queries at run time, never copied from earlier experiments. Measures are reported separately.
+The paid run waits for approval.
+
+**D61. Repository-wide readability review.** Cryptic names were replaced with domain names
+across generator, ingestion, scripts, SQL aliases and API (e.g. `p` -> `profile`,
+`_sv` -> `_schema_version`, `h` -> `digest`, CTE `r` -> `readings_in_range`). Dense expressions
+gained named intermediates (uuid5 parts with an RFC 4122 comment, `ingestion_latency_s` computed
+once), lambdas became named functions, and duplicated header-conversion and latency logic was
+consolidated. There were no behaviour changes: generator output is byte-identical (md5 before
+and after), the public names, contracts, environment variables and SQL output columns are
+unchanged, and the full regression suite passes. Kept on purpose: conventional `t`/`s` MERGE
+aliases, `df`, `F`/`T`, and SQL test-input strings.
+
+**D62. Empirical grounding was checked after the fact, not used to fit parameters.** The
+original generator used only PhysioNet's documented formats, unverified literature and
+engineering assumptions: the real data had not been downloaded. An exploratory comparison
+(analysis/eda.py, analysis/REPORT.md) then used the actual PhysioNet heart-rate, step and label
+files and PAMAP2's protocol recordings, both downloaded to the gitignored `data/`, with licences
+checked (ODC-BY 1.0, CC BY 4.0).
+- Supported: sleep HR level, onset and REM latency, N3/REM shares, zero-step bins, daily steps,
+  exercise sampling density.
+- Contradicted: sleep fragmentation, stage HR offsets, fixed 10-minute step bins, ~4-7 min
+  background sampling, workout-type intensity, between-person variability.
+- Literature references were verified on PubMed (books excepted).
+The README wording was corrected.
+
+**D63. Generator updated once from the empirical comparison, aiming at consumer-wearable data.**
+Approved targets: fragmented sleep, sparse per-user background HR sampling, a per-device choice
+of fixed 10-minute or variable step bins, workout intensity by type with personal effort, a
+higher walking offset, wider between-person and slightly wider within-person variation, and
+small stage HR offsets. Simple probabilistic rules only, no calibration framework.
+- One correction round: the first fragmentation setting gave 19 awakenings per night (above
+  polysomnography's 12). It was reduced to 8, below PSG on purpose, on the assumption (not
+  verified with these datasets) that consumer staging reports fewer brief arousals. No other value was adjusted towards the samples.
+- Event schemas, event identity, delivery behaviour and device wear/outage draws are unchanged
+  (the device random stream is untouched, so worn minutes are identical). Volumes fall: small
+  profile 129,140 to 55,154 lines: heart rate −65%, steps −30%, sleep segments ×3.5.
+- Consequence for analysis: with sparse background sampling most rest and sleep minutes have no
+  reading, so the minute-bucketed mean now also over-weights workouts. On the demo sample:
+  naive 100.2, minute-bucketed 81.7, simulated true worn-minute mean 77.7 bpm (old generator:
+  85.4 / 74.8 / 74.4). Q5's definition is kept (approved). Time-weighted estimation, bounded
+  interpolation and missing-data handling are documented as future improvements. View
+  comments and the NL rules now state that minute bucketing reduces but does not remove the bias.
+- Tests: new correctness test (fixed-bin devices never cross a local 10-minute boundary, both
+  behaviours present) and plausibility tests (sparse background, type-ordered workout HR, small
+  stage HR differences, fragmentation with backward transitions). The N1 bound changed from
+  ≤ 10% to 3-12%. No correctness test was relaxed.
+
+**D64. Reload with the updated generator into fresh volumes, then re-measure.** The four
+volumes of the `health-lakehouse` Compose project were removed by name after checking their
+project labels and the containers using them (the original `health-lake` volumes were not
+touched, no prune). Event ids depend only on (metric, user, start), so reloading into the old
+tables would have kept original-generator rows wherever starts coincided (insert-only MERGE).
+- Demonstration, evaluation and benchmark datasets reconciled with `scripts/reconcile.py`:
+  Kafka distinct valid ids equal table ids, no duplicate ids, and for the two deterministic
+  backfills the table ids equal the ids the current generator produces.
+- Generator version of all three datasets: commit `d47c80f` (source hash `0a2e7709a95a`).
+- Historical measurements are kept and labelled. New ones record workload, configuration and
+  method. Throughput is not compared across workloads without explaining the difference.
+- Found while measuring: the API container failed to start (`main.py` imported `nl`, which
+  imports `query`, before adding `scripts/` to `sys.path`). Tests had passed because pytest's
+  `pythonpath` adds `../scripts`. Fixed, with a test that imports `main` the way uvicorn does.
+- A generator restart in live mode (caused by `--profile api up` also starting default
+  services) re-sent the 7-day history. Ingestion absorbed every copy as a duplicate. Use
+  `up --no-deps` for the API profile when the generator should stay stopped.
+
 ## Storage deep-dive backlog (observations to preserve)
 
 - Small files: each streaming commit writes about 4 files per touched day partition (writes
@@ -388,6 +489,12 @@ with 0 missing and 0 extra per metric. This is identity only, not payload compar
       records produced before the partitioner change (D41), so their key-to-partition mapping
       is mixed. Do not delete unrelated Docker resources.
 - [ ] Avoid further large benchmarks until the Docker VM disk issue is resolved.
+- [ ] Supply chain: the Spark image installs Python 3.13 from the deadsnakes PPA (third party),
+      fetching its signing key at build time by fingerprint. Neither is pinned by hash. Consider a
+      `python:3.13`-based Spark image if this matters for the reviewer.
+- [ ] The Anthropic refusal fallback uses a beta flag (`server-side-fallback-2026-07-01`).
+- [ ] Real-model NL evaluation: run only after approval of provider and cost, then copy the
+      report from api/eval/results/ into the README.
 - [ ] Benchmark leftovers: `bench.*`/`benchm.*` topics and `lake.bench`/`lake.benchm` tables.
       Remove them, or reset with `docker compose down -v`, before the final run.
 
@@ -437,3 +544,11 @@ with 0 missing and 0 extra per metric. This is identity only, not payload compar
 | Exposure | Planned to publish port 8000 on all interfaces | Human: bind to localhost and do not publish Connect. Port 8000 also turned out to be taken by an unrelated stack, so it is configurable. |
 | Reconnection | Assumed connection errors would match "UNAVAILABLE"/session patterns | Self-caught by restarting Spark Connect: the client raised `NO_ACTIVE_SESSION` and the API never recovered. Added pattern, reset on unreachable, and one retry (D53). |
 | Measurement script | A shell `wait` also waited on the background memory sampler, hanging the run | Self-caught. Measurements re-run without it. |
+| Answer grounding | Proposed a numbers-must-appear-in-results check as "grounding" | Human: it cannot detect wrong associations. Dropped the generated answer entirely (D59). |
+| Template validation | Proposed passing template SQL through the guard | Human: preserve the trusted template path, and do not work around sqlglot limits. Templates are trusted, parameters validated (D56). |
+| Python runtime | Kept the Spark image on its bundled Python 3.10 | Human: 3.10 is end of life. Moved to 3.13 after verifying PySpark support (D55). |
+| Deadline | First version refused to start a query with less than 1 s left | Self-caught by a deadline test. Refuses only when the deadline has passed (the query timeout covers the rest). |
+| Empirical grounding | Described the generator as "informed by" PhysioNet without having downloaded or analysed the data | Human questioned it. Real-data comparison done, README corrected, several assumptions shown to be contradicted (D62). |
+| Safety wording | Said validation "stops anything harmful from running" | Human: the guard reduces risk but is not a complete boundary. Wording corrected. |
+| API start-up | Step 7 rewrite imported `nl` before putting `scripts/` on the path; tests hid it via pytest `pythonpath` | Found by the agent when the API container crashed during re-measurement. Fixed, regression test added (D64). |
+| Causal claims | Attributed real-vs-synthetic differences to sensor lag and consumer-wearable smoothing | Human: present these as possible explanations, not facts. Wording corrected. |
