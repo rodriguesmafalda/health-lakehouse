@@ -75,14 +75,27 @@ QUOTA_DAY_ZONE = ZoneInfo("America/Los_Angeles")  # Gemini daily quotas reset at
 MINUTE_S = 60.0
 
 
+def estimate_input_tokens(system_prompt: str, user_message: str, json_schema: dict) -> int:
+    """Rough input size of one call: every character the provider receives, at 3 per token."""
+    characters = len(system_prompt) + len(user_message) + len(json.dumps(json_schema))
+    return characters // 3 + 1
+
+
 class RateLimitedClient:
     """Wraps the evaluation's LLM client so that every model call, repair attempts included,
     stays within requests-per-minute, tokens-per-minute and requests-per-day limits.
 
     It waits before a call instead of retrying after an HTTP 429. Past calls count with the
-    provider's reported tokens, the next call with a conservative estimate (characters / 3).
-    Calls per Pacific-time day are saved with the evaluation progress, so a resumed run does not
-    go over the daily limit. A limit of 0 means "no limit".
+    provider's reported tokens (input + output), the next call with an estimate of its input:
+    system prompt, question and structured-output schema, at 3 characters per token.
+    A call whose estimate alone exceeds the tokens-per-minute limit can never fit, so it fails
+    as a quota error without calling the model. Calls per Pacific-time day are saved with the
+    evaluation progress, so a resumed run does not go over the daily limit. 0 means "no limit".
+
+    Estimation limits: characters / 3 is a heuristic, not the provider's tokenizer; output and
+    thinking tokens are only known after a call, so they are counted afterwards rather than
+    reserved in advance; providers may count tokens-per-minute differently (input only, or
+    input and output). Set the limits slightly below the provider's published values.
     """
 
     def __init__(self, client, requests_per_minute: int, tokens_per_minute: int, requests_per_day: int,
@@ -105,7 +118,11 @@ class RateLimitedClient:
             self.daily_limit_reached = True
             raise LlmError("llm_rate_limited", "daily request limit reached (evaluation limiter, no call made)", 503)
 
-        estimated_tokens = (len(system_prompt) + len(user_message)) // 3
+        estimated_tokens = estimate_input_tokens(system_prompt, user_message, json_schema)
+        if self.tokens_per_minute and estimated_tokens > self.tokens_per_minute:
+            raise LlmError("llm_rate_limited",
+                           f"request estimated at {estimated_tokens} tokens exceeds the tokens-per-minute "
+                           f"limit of {self.tokens_per_minute} (evaluation limiter, no call made)", 503)
         waited_s = self.wait_for_minute_window(estimated_tokens)
         self.calls_by_day[quota_day] = self.calls_by_day.get(quota_day, 0) + 1
         records_before = len(self.usage_records)

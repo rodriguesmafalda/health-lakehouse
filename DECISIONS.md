@@ -11,7 +11,7 @@ All images publish both `linux/amd64` and `linux/arm64`; no platform-specific co
 
 | Component | Pin |
 |---|---|
-| Spark | `apache/spark:4.0.5-scala2.13-java17-python3-ubuntu` (local mode, Python 3.10) |
+| Spark | `apache/spark:4.0.5-scala2.13-java17-python3-ubuntu` (local mode, Python 3.13 from the deadsnakes PPA, see D55) |
 | Iceberg | `iceberg-spark-runtime-4.0_2.13:1.10.1`, `iceberg-aws-bundle:1.10.1` |
 | Kafka connector | `spark-sql-kafka-0-10_2.13:4.0.5`, `spark-token-provider-kafka-0-10_2.13:4.0.5`, `kafka-clients:3.9.1`, `commons-pool2:2.12.0` |
 | Kafka | `apache/kafka:4.2.2` (single-node KRaft) |
@@ -362,12 +362,11 @@ with 0 missing and 0 extra per metric. This is identity only, not payload compar
 
 Details are in docs/technical-reference.md "Natural-language questions".
 
-**D55. Python 3.13 everywhere.** The Spark image ran Ubuntu 22.04's Python 3.10 (end of life).
-It now uses Python 3.13 from the deadsnakes PPA in a venv (`PYSPARK_PYTHON` /
-`PYSPARK_DRIVER_PYTHON`), with PySpark taken from `SPARK_HOME` so it matches the JVM exactly.
-PySpark 4.0.5 lists Python 3.9-3.13 as supported. The generator and API images were already
-`python:3.13.18-slim`. Verified: ingestion and analytical suite (51 tests) on 3.13. The 3.10
-compatibility shims (`timezone.utc`) were removed.
+**D55. Python 3.13 everywhere.** The Spark image uses Python 3.13 from the deadsnakes PPA in a
+venv (`PYSPARK_PYTHON` / `PYSPARK_DRIVER_PYTHON`), with PySpark taken from `SPARK_HOME` so it
+matches the JVM exactly; PySpark 4.0.5 supports Python 3.13. The generator and API images use
+`python:3.13.18-slim`. Verified: ingestion and analytical suite (51 tests) on 3.13. Older
+compatibility code (`timezone.utc`) was replaced with Python 3.13 idioms (`datetime.UTC`).
 
 **D56. Template-first plans with structured output.** The model returns a JSON plan (explicit
 schema, strict-mode compatible): a template with parameters (validated by the CLI's
@@ -502,8 +501,16 @@ Verification by reconciliation and a fingerprint over every column, not by row c
       fetching its signing key at build time by fingerprint. Neither is pinned by hash.
       Documented as a known limitation.
 - [ ] The Anthropic provider uses a beta refusal-fallback flag; not used by the free evaluation.
-- [ ] Real-model NL evaluation on the Gemini free tier: hardening done (per-call rate limits,
-      quota errors separated, resumable); waiting for the project's quota values.
+- [ ] Real-model NL evaluation on the Gemini free tier: hardening done (per-call rate limits
+      including oversized-request handling, quota errors separated, resumable) and smoke test
+      passed; the full run waits for the project's quota values, then the README and the
+      technical reference get the actual results.
+- [x] `LLM_MAX_TOKENS` forwarded through the Compose API environment (default 1024).
+- [x] README quick-start examples compute their dates, so they work on any run date.
+- [x] `.idea/` fully untracked (local IDE settings kept).
+- [ ] GitHub Actions green on the published repository: the first run failed on a stale-results
+      bug in the reliability script and a timing assumption in one API test; both fixed, the
+      re-run is pending the push.
 - [x] Experiment and benchmark data (`bench.*`, `deep.*`, `lake.bench`, `lake.deep`,
       `lake.storage`) are isolated from `lake.health` and `lake.eval`; kept so the deep-dive
       results can be inspected. `docker compose down -v` removes them with everything else.
@@ -556,7 +563,7 @@ Verification by reconciliation and a fingerprint over every column, not by row c
 | Measurement script | A shell `wait` also waited on the background memory sampler, hanging the run | Self-caught. Measurements re-run without it. |
 | Answer grounding | Proposed a numbers-must-appear-in-results check as "grounding" | Human: it cannot detect wrong associations. Dropped the generated answer entirely (D59). |
 | Template validation | Proposed passing template SQL through the guard | Human: preserve the trusted template path, and do not work around sqlglot limits. Templates are trusted, parameters validated (D56). |
-| Python runtime | Kept the Spark image on its bundled Python 3.10 | Human: 3.10 is end of life. Moved to 3.13 after verifying PySpark support (D55). |
+| Python runtime | Kept the Spark image on the base image's bundled Python | Human: use Python 3.13 in every component. Moved to 3.13 after verifying PySpark support (D55). |
 | Deadline | First version refused to start a query with less than 1 s left | Self-caught by a deadline test. Refuses only when the deadline has passed (the query timeout covers the rest). |
 | Empirical grounding | Described the generator as "informed by" PhysioNet without having downloaded or analysed the data | Human questioned it. Real-data comparison done, README corrected, several assumptions shown to be contradicted (D62). |
 | Safety wording | Said validation "stops anything harmful from running" | Human: the guard reduces risk but is not a complete boundary. Wording corrected. |

@@ -17,8 +17,7 @@ ADD --chmod=644 ${MAVEN}/org/apache/kafka/kafka-clients/3.9.1/kafka-clients-3.9.
 ADD --chmod=644 ${MAVEN}/org/apache/commons/commons-pool2/2.12.0/commons-pool2-2.12.0.jar /opt/spark/jars/
 
 USER root
-# Python 3.13 for the driver and workers. The base image ships Ubuntu 22.04's Python 3.10
-# (end of life), so 3.13 comes from the deadsnakes PPA. PySpark 4.0.5 supports 3.9-3.13.
+# Python 3.13 for the driver and workers, installed from the deadsnakes PPA into /opt/venv.
 ARG DEADSNAKES_KEY=F23C5A6CF475977595C89F51BA6932366A755776
 RUN apt-get update \
     && apt-get install -y --no-install-recommends ca-certificates curl gnupg \

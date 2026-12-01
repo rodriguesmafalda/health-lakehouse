@@ -76,6 +76,23 @@ def test_tokens_per_minute_limit_uses_reported_usage(clock):
     assert limited.waited_s == pytest.approx(sum(clock.slept))
 
 
+def test_request_larger_than_the_token_limit_fails_without_calling_the_model(clock):
+    model = FakeModel()
+    limited = run_eval.RateLimitedClient(model, requests_per_minute=0, tokens_per_minute=100, requests_per_day=0,
+                                         calls_by_day={})
+    with pytest.raises(LlmError) as raised:
+        call(limited, prompt_chars=600)   # about 200 tokens with the question and schema
+    assert raised.value.code == "llm_rate_limited" and "exceeds the tokens-per-minute" in raised.value.message
+    assert model.calls == 0 and clock.slept == [], "no call and no endless wait"
+
+
+def test_token_estimate_includes_the_structured_output_schema():
+    schema = {"type": "object", "properties": {"field_" + str(index): {"type": "string"} for index in range(50)}}
+    without_schema = run_eval.estimate_input_tokens("system", "question", {})
+    with_schema = run_eval.estimate_input_tokens("system", "question", schema)
+    assert with_schema - without_schema >= len(json.dumps(schema)) // 3 - 1
+
+
 def test_daily_limit_stops_without_calling_the_model(clock):
     model = FakeModel()
     calls_by_day = {}

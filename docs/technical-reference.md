@@ -1091,7 +1091,12 @@ query can still be expensive, or answer a different question than the one asked.
     its cause.
   - **Free-tier runs:** `--requests-per-minute`, `--tokens-per-minute` and `--requests-per-day`
     apply to every model call, repair attempts included (the limiter waits before a call;
-    limiter waits are excluded from reported latency). A provider 429 is a quota error, listed
+    limiter waits are excluded from reported latency). The next call's input is estimated from
+    the system prompt, question and output schema at 3 characters per token; a call whose
+    estimate alone exceeds the tokens-per-minute limit fails as a quota error without a model
+    call. The estimate is a heuristic (not the provider's tokenizer), output and thinking tokens
+    are counted only after each call, and providers may count tokens per minute differently, so
+    limits should be set slightly below the published values. A provider 429 is a quota error, listed
     separately and excluded from every measure, and stops the run; progress is saved after each
     question and `--resume` re-runs only unfinished cases.
   - **Status: full run pending** the Gemini project's quota values; no paid calls have been made.

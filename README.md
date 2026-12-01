@@ -51,16 +51,20 @@ docker compose up -d                      # Kafka, storage, catalog, live genera
 docker compose logs -f ingestion          # wait for the first batches
 ```
 
+The demo data always covers the last 7 days, so these examples compute their dates (the
+`date` fallback covers both GNU/Linux and macOS):
+
 ```bash
+FROM=$(date -u -d '6 days ago' +%F 2>/dev/null || date -u -v-6d +%F); TO=$(date -u +%F)
 docker compose run --rm query --list
-docker compose run --rm query q1 user=user-0001 from=2026-11-24 to=2026-11-30   # use dates in the last 7 days
+docker compose run --rm query q1 user=user-0001 from=$FROM to=$TO
 ```
 
 ```bash
 docker compose --profile api up -d --no-deps spark-connect api   # HTTP API on 127.0.0.1:8000
 curl -s localhost:8000/schema | head -c 600
 curl -s -H 'content-type: application/json' localhost:8000/query/template \
-  -d '{"name":"q2","params":{"user":"user-0001","from":"2026-11-28","to":"2026-11-30"}}'
+  -d "{\"name\":\"q2\",\"params\":{\"user\":\"user-0001\",\"from\":\"$FROM\",\"to\":\"$TO\"}}"
 ```
 
 Natural-language questions are off by default. To use them without any external account, run a
@@ -195,25 +199,30 @@ separately from model errors, and resumes interrupted runs. No paid calls were m
 
 ## AI usage
 
-The project was built with an AI coding assistant (Claude Code) under close human direction.
-The human set the scope, constraints and quality bar, approved every step before implementation,
-and reviewed the results. The assistant proposed designs, wrote the code, tests and
-documentation, ran the experiments and reported the results.
+I directed the project: I set the scope, constraints and quality bar, approved each step and
+decision before implementation, and reviewed the results. Two AI assistants supported the work:
 
-The human corrected the assistant often, and the corrections shaped the design. The full log is
-in [DECISIONS.md](DECISIONS.md#ai-corrections) (more than 50 entries). Representative ones:
+- **Claude Code** implemented the system: code, tests, experiments and documentation, working
+  in small steps that I approved, and reporting measured results.
+- **ChatGPT** served as an additional design and critical-review assistant: it challenged
+  proposals, reviewed decisions and pointed out gaps before and after implementation.
 
-- **Correctness:** the assistant first treated MERGE on `event_id` as enough for idempotency. The
-  human pointed out that MERGE does not deduplicate within a batch, which led to the dedupe step
-  and a test proving the gap.
-- **Wording vs evidence:** the assistant called a minute-bucketed average "time-weighted", and
-  described the generator as "informed by" PhysioNet before any data had been analysed. Both were
-  corrected; the second led to the real-data comparison.
-- **Safety claims:** the assistant described the SQL guard as stopping anything harmful; it is now
-  described as what it is, a narrowing filter.
-- **Self-caught defects:** a bucket-initialisation check that tested `tail` instead of the real
-  command, SIGTERM never reaching the Python process, scan metrics missing an adaptive-execution
-  plan node, and an API start-up bug that the tests had hidden.
+AI output was treated as a proposal, not as an answer. Many corrections changed the design; the
+full log is in [DECISIONS.md](DECISIONS.md#ai-corrections). Representative examples:
+
+- **Correctness:** MERGE on `event_id` was first proposed as enough for idempotency; it does not
+  deduplicate within a batch, which led to the in-batch dedupe step and a test proving the gap.
+- **Wording vs evidence:** a minute-bucketed average was called "time-weighted", and the
+  generator was described as "informed by" PhysioNet before any data had been analysed. Both
+  were corrected; the second led to the real-data comparison.
+- **Safety claims:** the SQL guard was described as stopping anything harmful; it is now
+  described as a narrowing filter, not a security boundary.
+- **Defects caught during testing:** a bucket-initialisation check that tested the wrong command,
+  SIGTERM never reaching the Python process, scan metrics missing an adaptive-execution plan
+  node, and an API start-up bug hidden by the test configuration.
+
+Paid API calls and commits required my explicit approval, and credentials were never shared
+with the assistants.
 
 ## With two more weeks
 
