@@ -4,7 +4,7 @@ AI-queryable health data system: synthetic wearable events → Kafka → Spark S
 Streaming → Iceberg (Parquet) on S3-compatible storage → Spark SQL.
 
 > Work in progress: stack compatibility (Step 0), data model (Step 1), generator (Step 2),
-> Kafka publishing (Step 3), Spark ingestion (Step 4). Architecture,
+> Kafka publishing (Step 3), Spark ingestion (Step 4), query layer (Step 5). Architecture,
 > decisions and trade-offs are documented here as components land; see [DECISIONS.md](DECISIONS.md).
 
 ## Data model
@@ -248,8 +248,8 @@ References (cited from memory, to be verified before submission):
 ### Measured result to keep: workout sampling bias
 
 Small profile (seed 42, end date 2026-10-26): naive mean heart rate **85.4 bpm** vs
-minute-bucketed mean **74.8 bpm**. Dense workout sampling inflates the naive average by about
-10.6 bpm. Re-measured on the lake in the query step (Q5).
+minute-bucketed mean **74.8 bpm**. Dense workout sampling appears to inflate the naive average by about
+10.6 bpm (the minute-bucketed mean is an alternative estimator, not ground truth). Re-measured on the lake in the query step (Q5).
 
 ### Simplifications (deliberate)
 
@@ -527,6 +527,109 @@ append, with no runtime filters, so only literal predicates on the target reach 
 planner. The touched-day literals cut files read about 10–20× here. Whether that holds for
 other layouts belongs to the storage deep dive (the table already shows about 4 files per
 day per commit).
+
+## Query layer
+
+SQL-first. Four persistent Iceberg views ([sql/views.sql](sql/views.sql)) add analytical
+semantics on top of the stored rows, without duplicating data, and seven parameterized query
+files ([sql/queries/](sql/queries/)) implement Q1–Q6. The views are created by ingestion
+together with the tables. Their column comments are the semantic reference for the HTTP API
+and the natural-language layer.
+
+```bash
+docker compose run --rm query --list
+docker compose run --rm query q1 user=user-0001 from=2026-11-24 to=2026-11-30
+docker compose run --rm query q5 from=2026-11-24 to=2026-11-30            # user optional
+```
+
+[scripts/query.py](scripts/query.py) validates the query name, required and unknown
+parameters, types (dates, zone-aware timestamps, positive ints) and ranges (from ≤ to,
+at most 366 days). It then **binds** values with `spark.sql(text, args=...)`, never
+substituting them into SQL text, and prints the result, run time and Iceberg scan metrics.
+
+### Views
+
+| View | Grain | Adds |
+|---|---|---|
+| `hr_readings` | one reading | `local_time`, `local_date`, `minute_utc` (minute bucket; UTC and local minutes align because offsets are multiples of 15 min) |
+| `steps_intervals` | one interval | `local_date` (exact: intervals never cross local midnight), `duration_s` |
+| `sleep_segments` | one segment | `local_start`, `duration_s` |
+| `sleep_sessions` | one session | `night_date`, time in bed, sleep onset, total sleep, minutes per stage, WASO, awakenings, efficiency |
+
+`sleep_sessions` definitions:
+
+- **Awakenings** are wake segments after sleep onset and before the last sleep segment ends.
+- **WASO** (wake after sleep onset) is their total minutes. The wake period before falling
+  asleep and a final wake segment are excluded.
+- **A session with no sleep** has `sleep_onset = NULL` and total sleep, WASO, awakenings and
+  efficiency all 0.
+- **Summaries reflect the segments observed so far.** Sleep is uploaded after waking, so a
+  night can be incomplete while ingestion is catching up. There is no session-completion
+  protocol.
+
+### Queries
+
+| File | Params | Semantics |
+|---|---|---|
+| `q1_resting_hr` | user, from, to | Per local day: minute-bucketed mean of `rest` readings (one definition of resting HR among several) |
+| `q2_daily_steps` | user, from, to | **Every requested day**, even for a user with no data. `status` is `observed` / `observed_zero` / `no_data` (steps NULL, not 0). |
+| `q2b_steps_in_range` | user, start, end | Overlap = `start < end' AND end > start'` (touching is not overlap). Clipped minutes. Steps prorated by overlap fraction, assuming a uniform pace. NULL when nothing overlaps. |
+| `q3_sleep_night` | user, night | One session row. No row = no recorded sleep. |
+| `q4_disrupted_sleep` | from, to, min_nights=3 | Ranked by average awakenings per night, then WASO. Users with fewer nights are not ranked. |
+| `q5_hr_by_context` | from, to, user? | Per local week × context, plus an `all` row with **its own minute buckets**: a minute with readings in two contexts counts once overall. |
+| `q6_coverage` | from, to | Per user × day: HR minutes, step minutes, and the **union** of observed minute buckets (no double counting across metrics or overlapping intervals). |
+
+**Coverage limitations (Q6):**
+
+- The population is **users observed within the requested date range** (at least one heart-rate
+  or step observation). Without a users table, users with no data in the range cannot be listed.
+- Observed minutes are the measurement. `coverage_pct_of_24h` is relative to a nominal
+  24-hour day, so it **can exceed 100 on a 25-hour DST day**. It is not capped (tested:
+  1500 minutes, 104.2%).
+- Gaps are unobserved time, not proof that the device was off.
+
+### Pruning, measured
+
+Every query filters the **raw UTC timestamp** with the offset-widened range
+(`ts >= from − 14 h AND ts < to + 36 h`), then applies the exact `local_date` condition.
+
+- **Fixture** (10 daily files): Q1 for one day selected 2 of 10 files. A filter on
+  `local_date` alone selected all 10. The filter on the derived column does not reach Iceberg.
+- **`sleep_sessions`** aggregates per session, so Q3 and Q4 do not prune. They read the
+  whole (small, month-partitioned) sleep table.
+- **CTEs referenced twice are scanned twice.** Spark inlines rather than materialises them:
+  Q5 (`by_context` and `overall`), Q6 (`counts`) and `sleep_sessions` (self-join) show 2×
+  the files. This is acceptable at this scale and documented rather than optimised.
+
+### Results on the actual Iceberg data
+
+`lake.health`: 10 users, live small profile, 2026-11-24..30. Heart rate is 108,602 rows in
+25 files, steps 16,804 rows in 12 files, sleep 1,367 rows in 4 files. Times include planning
+and execution, not Spark startup.
+
+| Query | Example | Rows | Time | Files selected | Rows scanned |
+|---|---|---|---|---|---|
+| q1 | user-0001, 7 days | 7 | 4.2 s | 9 | 61,610 |
+| q2 | user-0001, 11-28..12-02 | 5 | 4.3 s | 4 | 7,343 |
+| q2b | user-0001, 44.5 min window | 1 | 3.6 s | 1 | 2,482 |
+| q3 | user-0003, night 11-27 | 1 | 4.8 s | 5 | 1,710 |
+| q4 | 7 nights | 10 | 4.8 s | 8 | 2,734 |
+| q5 | all users, 7 days | 10 | 5.5 s | 50 | 217,204 |
+| q6 | all users, 7 days | 70 | 7.1 s | 74 | 250,812 |
+
+**Sampling bias on the lake (Q5, all users):**
+
+| Week | Naive mean (all readings) | Minute-bucketed mean | Bias |
+|---|---|---|---|
+| 2026-11-23 | 86.81 bpm | 75.13 bpm | +11.7 bpm |
+| 2026-11-30 (partial) | 92.28 bpm | 75.77 bpm | +16.5 bpm |
+
+Workout minutes average about 11.3 readings per minute vs about 1.1 at rest. Within one
+context the two means agree to within about 0.2 bpm. Different sampling frequencies across
+activity contexts appear to be the main contributor to the difference, consistent with the
+generator-side result (85.4 vs 74.8), but they are not shown to be the only cause. The
+minute-bucketed mean is an alternative estimator that reduces this sampling effect. It is not
+a clinically validated ground truth.
 
 ## Prerequisites
 

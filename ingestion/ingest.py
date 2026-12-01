@@ -34,7 +34,7 @@ METADATA_COLUMNS = ("simulated_delivery_at", "published_at", "ingested_at")
 GENERATOR_NAMESPACE_HEX = "5d1c6a8e3f0b4c2a9e576b8f1a2d4c90"  # must equal generator device.NAMESPACE
 SCHEMA_VERSION = "1"
 MAX_PRUNE_DAYS = 31        # beyond this, the MERGE uses one min..max range instead of one range per day
-SCHEMA_SQL = os.path.join(os.path.dirname(os.path.abspath(__file__)), "..", "sql", "schema.sql")
+SQL_DIR = os.path.join(os.path.dirname(os.path.abspath(__file__)), "..", "sql")
 
 UUID_RE = "^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$"
 # ISO-8601 with an explicit zone. Zone-less strings are ambiguous and rejected.
@@ -326,20 +326,27 @@ def _finish(m: dict, timings: dict, started: float) -> dict:
 
 # ----------------------------------------------------------------------------- queries
 
-def ensure_tables(spark: SparkSession, namespace: str) -> None:
-    """Create tables (idempotent) and add metadata columns missing from older table versions."""
-    with open(SCHEMA_SQL) as f:
+def run_sql_file(spark: SparkSession, name: str, namespace: str) -> None:
+    """Run the statements of sql/<name>, split on ';' (files keep semicolons out of comments)."""
+    with open(os.path.join(SQL_DIR, name)) as f:
         ddl = f.read().replace("lake.health", namespace)
     for statement in ddl.split(";"):
         body = "\n".join(line for line in statement.splitlines() if not line.strip().startswith("--")).strip()
         if body:
             spark.sql(body)
+
+
+def ensure_tables(spark: SparkSession, namespace: str) -> None:
+    """Create tables (idempotent), add metadata columns missing from older table versions,
+    and (re)create the analytical views."""
+    run_sql_file(spark, "schema.sql", namespace)
     for metric in METRICS:
         table = f"{namespace}.{metric}"
         missing = [c for c in METADATA_COLUMNS if c not in spark.table(table).columns]
         if missing:  # CREATE TABLE IF NOT EXISTS does not migrate an existing table
             spark.sql(f"ALTER TABLE {table} ADD COLUMNS ({', '.join(c + ' TIMESTAMP' for c in missing)})")
             log.info("migrated %s: added %s", table, missing)
+    run_sql_file(spark, "views.sql", namespace)
 
 
 def start_query(spark: SparkSession, metric: str, cfg: Config):

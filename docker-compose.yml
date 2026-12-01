@@ -179,6 +179,18 @@ services:
     entrypoint: ["python3", "-m", "pytest"]
     command: ["-v"]
 
+  # Representative analytical queries (sql/queries), parameters bound, never substituted:
+  #   docker compose run --rm query q1 user=user-0001 from=2026-11-24 to=2026-11-30
+  query:
+    build: *spark-build
+    profiles: ["tools"]
+    depends_on:
+      iceberg-rest:
+        condition: service_healthy
+    environment:
+      <<: *s3-env
+    entrypoint: ["python3", "/opt/app/scripts/query.py"]
+
   # Step 0 compatibility smoke test. Run via scripts/smoke.sh.
   smoke:
     build: *spark-build

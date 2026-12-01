@@ -282,6 +282,41 @@ batch N from its logged offsets. It does not inject a crash inside `foreachBatch
 (failing right after a successful MERGE, before returning) is planned for the reliability
 deep dive.
 
+## Step 5: query layer (2026-12-01)
+
+Details are in README "Query layer".
+
+**D43. Row-level views plus aggregating query files.** Measured: only filters on the raw UTC
+timestamp reach Iceberg. A derived `local_date` filter selected 10 of 10 files, while the
+widened raw filter selected 2 of 10. So the views keep raw timestamps and add semantics
+(local date, minute bucket, durations, night assignment), and aggregation happens in Q1–Q6
+with partition-aware filters. Exception: `sleep_sessions` aggregates per session (small
+table, no pruning, documented). No materialised views or aggregate tables.
+
+**D44. Persistent Iceberg views with column comments**, created with the tables by ingestion
+(one DDL path). They are verified to work on the REST fixture. The comments double as
+semantic context for the NL layer. Each ingestion start adds a new view version (small
+metadata growth).
+
+**D45. Parameterized runner, not SQL substitution.** `spark.sql(text, args)` with validation
+of names, types, ranges, and zone-aware timestamps. Rejected: `spark-sql -d` variable
+substitution (string pasting). The same files and binding will serve the HTTP API.
+
+**D46. Analytical definitions:**
+- Resting HR = minute-bucketed mean of `rest` readings.
+- Disruption = awakenings per night, then WASO, with a minimum number of nights.
+- Awakenings and WASO exclude the wake period before sleep onset and the final wake segment.
+- A wake-only session has a NULL onset and 0 for the rest.
+- The Q5 `all` row uses its own minute buckets, so mixed-context minutes count once.
+- Q6 counts the union of minute buckets across metrics and overlapping intervals. Its
+  population is users observed in the range.
+- Coverage % is relative to a nominal 24 h day and can exceed 100 on DST days. Not capped.
+
+**D47. Observed Spark behaviour to keep in mind:** CTEs referenced twice are not
+materialised (Q5, Q6 and `sleep_sessions` scan twice). Decimal literals (`1000000.0`) make
+DECIMAL results under ANSI, so the views use double literals (`1e6`). `INSERT` in Spark 4
+needs all columns (fixtures pad metadata with NULL).
+
 ## Storage deep-dive backlog (observations to preserve)
 
 - Small files: each streaming commit writes about 4 files per touched day partition (writes
@@ -299,6 +334,11 @@ deep dive.
 - [ ] Keep the measured generator results in the final README, especially the sampling-bias
       experiment: naive mean HR 85.4 bpm vs minute-bucketed 74.8 bpm (small profile, seed 42,
       end date 2026-10-26). Re-measure on the lake in Step 5 (Q5).
+- [ ] Final regression run: generator tests (unit + Kafka integration), infrastructure smoke test
+      (`scripts/smoke.sh`), ingestion + analytical tests, and API tests.
+- [ ] Keep the documented limitations: incomplete sleep sessions while catching up, nominal-24h
+      coverage (can exceed 100%), repeated scans from CTE reuse (D47), Q6 population = users
+      observed within the requested range.
 - [ ] Re-run the measured numbers (profiles, resources) after the final changes.
 - [ ] Docker VM disk on the dev machine is 92% full (about 26 GB of reclaimable images). Unrelated to
       the project, but it triggered the SeaweedFS volume issue (D41). Reviewers need a few GB free.
@@ -344,3 +384,10 @@ deep dive.
 | Spark driver | Ran ingestion via `spark-submit` | Self-caught in tests: SIGTERM went to the JVM and the Python handler never ran. Python is now PID 1 (D40). |
 | Regex | Used `\d` inside Spark SQL string literals | Self-caught: SQL literals process escapes. Uses character classes. |
 | Scan metrics | Plan walker missed AQE `LogicalQueryStage`/`EmptyRelation` and reported zeros | Self-caught in the pruning test. Fixed and verified. |
+| Pruning claims | Proposed "aggregated views prevent pruning" as a general rule | Human: describe observed behaviour per view and query. Measured and documented (D43). |
+| Q5 overall | Planned the `all` row as an aggregate of per-context buckets | Human: mixed-context minutes must count once. Independent buckets plus a test (D46). |
+| Coverage | Planned to sum per-metric minutes | Human: count the union of minute buckets. Done, with overlap and boundary tests. |
+| Coverage % | Did not address DST days | Human: label as nominal-24h, allow over 100, do not cap. Tested at 104.2%. |
+| Q6 population | Implied unobserved users would show up | Human: without a users table they cannot. Population defined as users observed in the range. |
+| Literal types | Used `1000000.0` and got DECIMAL columns | Self-caught by the fixture tests. Switched to double literals. |
+| Test producer | The ingestion test helper wrote Kafka messages from a multi-partition DataFrame, so order across concurrent tasks was not guaranteed. The conflict test passed by luck in Step 4. | Self-caught in the Step 5 regression run (stored bpm 99, expected 70). `coalesce(1)` makes produce order deterministic. Ingestion logic unchanged. |

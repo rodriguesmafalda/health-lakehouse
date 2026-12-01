@@ -115,8 +115,9 @@ def produce(spark, topic: str, messages: list[dict]) -> None:
     rows = [(m["key"], m["value"],
              None if m["headers"] is None else [(k, None if v is None else bytearray(v.encode())) for k, v in m["headers"]])
             for m in messages]
+    # coalesce(1): one writer task, so Kafka order = list order (two tasks would race).
     (spark.createDataFrame(rows, "key STRING, value STRING, headers ARRAY<STRUCT<key: STRING, value: BINARY>>")
-     .write.format("kafka").option("kafka.bootstrap.servers", BOOTSTRAP).option("topic", topic).save())
+     .coalesce(1).write.format("kafka").option("kafka.bootstrap.servers", BOOTSTRAP).option("topic", topic).save())
 
 
 @pytest.fixture
@@ -127,11 +128,18 @@ def lake(spark):
     create_topics(spark, [sandbox.prefix + m for m in ingest.METRICS])
     ingest.ensure_tables(spark, sandbox.ns)
     yield sandbox
-    for m in ingest.METRICS:
-        spark.sql(f"DROP TABLE IF EXISTS {sandbox.ns}.{m} PURGE")
-    spark.sql(f"DROP NAMESPACE IF EXISTS {sandbox.ns}")
+    drop_namespace(spark, sandbox.ns)
     delete_topics(spark, [sandbox.prefix + m for m in ingest.METRICS])
     shutil.rmtree(sandbox.checkpoints, ignore_errors=True)
+
+
+def drop_namespace(spark, namespace: str) -> None:
+    """Drop the analytical views, the tables (purged) and the namespace."""
+    for view in ("hr_readings", "steps_intervals", "sleep_segments", "sleep_sessions"):
+        spark.sql(f"DROP VIEW IF EXISTS {namespace}.{view}")
+    for m in ingest.METRICS:
+        spark.sql(f"DROP TABLE IF EXISTS {namespace}.{m} PURGE")
+    spark.sql(f"DROP NAMESPACE IF EXISTS {namespace}")
 
 
 def config(lake, checkpoint: str = "a", metrics=("heart_rate",), **overrides) -> ingest.Config:

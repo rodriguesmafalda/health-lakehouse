@@ -25,5 +25,6 @@ ENV PYTHONPATH=/opt/spark/python:/opt/spark/python/lib/py4j-0.10.9.9-src.zip PYT
 COPY spark/spark-defaults.conf /opt/spark/conf/spark-defaults.conf
 COPY sql /opt/app/sql
 COPY ingestion /opt/app/ingestion
+COPY scripts /opt/app/scripts
 USER spark
 WORKDIR /opt/app
