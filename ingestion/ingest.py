@@ -8,7 +8,7 @@ One streaming query per metric, each with its own checkpoint. Every micro-batch:
   4. classify duplicates vs conflicting payloads, within the batch and against stored rows
   5. insert-only MERGE, with the touched days as literal predicates for partition pruning
 
-Guarantee (assumptions in README "Ingestion"): at most one row per event_id, first write
+Guarantee (assumptions in docs/technical-reference.md "Ingestion"): at most one row per event_id, first write
 wins (payload and metadata), with a single writer per table. Not end-to-end exactly-once.
 """
 
@@ -92,6 +92,9 @@ class Config:
     max_offsets_per_trigger: int = int(os.environ.get("INGEST_MAX_OFFSETS", "100000"))
     merge_condition: str = os.environ.get("INGEST_MERGE_CONDITION", "id_time_days")  # id | id_time | id_time_days
     kafka_timeout_ms: int = int(os.environ.get("INGEST_KAFKA_TIMEOUT_MS", "30000"))
+    # Test-only (reliability deep dive): "<metric>:<batch_id>" crashes the process once, right
+    # after that batch's Iceberg commit and before Spark's checkpoint commit. Empty = disabled.
+    fault_after_commit: str = os.environ.get("INGEST_FAULT_AFTER_COMMIT", "")
     metrics: tuple = field(default=METRICS)
 
 
@@ -342,10 +345,33 @@ def process_batch(records: DataFrame, batch_id: int, metric: str, cfg: Config) -
         if batch_metrics["stored_conflicts"] or batch_metrics["in_batch_conflicts"]:
             log.warning("conflicting payloads metric=%s batch=%d in_batch=%d stored=%d (first write kept)",
                         metric, batch_id, batch_metrics["in_batch_conflicts"], batch_metrics["stored_conflicts"])
-        return _finish(batch_metrics, timings, started)
+        finished_metrics = _finish(batch_metrics, timings, started)
+        crash_if_fault_requested(metric, batch_id, cfg)
+        return finished_metrics
     finally:
         spark.catalog.dropTempView(view)
         parsed.unpersist()
+
+
+def crash_if_fault_requested(metric: str, batch_id: int, cfg: Config) -> None:
+    """Test-only fault injection: simulate a process crash between the Iceberg commit (done)
+    and the checkpoint commit (Spark records the batch only after this function returns).
+
+    Fires at most once per checkpoint root: a marker file is written first, so the restarted
+    process skips the fault and recovers instead of crashing in a loop.
+    """
+    if not cfg.fault_after_commit or cfg.fault_after_commit != f"{metric}:{batch_id}":
+        return
+    marker_path = os.path.join(cfg.checkpoint_root, f"fault-injected-{metric}-{batch_id}")
+    if os.path.exists(marker_path):
+        return
+    os.makedirs(cfg.checkpoint_root, exist_ok=True)
+    with open(marker_path, "w") as marker_file:
+        marker_file.write(datetime.now(UTC).isoformat())
+    log.warning("FAULT INJECTION metric=%s batch=%d: exiting after the Iceberg commit, before the checkpoint commit",
+                metric, batch_id)
+    logging.shutdown()
+    os._exit(1)  # no cleanup, like a killed process
 
 
 def _finish(batch_metrics: dict, timings: dict, started: float) -> dict:

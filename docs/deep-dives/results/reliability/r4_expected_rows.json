@@ -1,0 +1,422 @@
+[
+  {
+    "metric": "heart_rate",
+    "event_id": "7cfdab42-040e-5a02-a481-4bbd763d0d74",
+    "values": {
+      "bpm": 83
+    }
+  },
+  {
+    "metric": "heart_rate",
+    "event_id": "e5b68626-55eb-5227-a8ae-f674add8e1d0",
+    "values": {
+      "bpm": 95
+    }
+  },
+  {
+    "metric": "heart_rate",
+    "event_id": "36844ceb-cbd8-5a35-ab84-c4af96aa7762",
+    "values": {
+      "bpm": 104
+    }
+  },
+  {
+    "metric": "heart_rate",
+    "event_id": "1c81e34e-0f99-54ad-805c-a655251ebf08",
+    "values": {
+      "bpm": 90
+    }
+  },
+  {
+    "metric": "heart_rate",
+    "event_id": "8f5b26f2-5ae5-5fd3-bb61-0f216ba40403",
+    "values": {
+      "bpm": 82
+    }
+  },
+  {
+    "metric": "heart_rate",
+    "event_id": "d9e42034-7487-5df5-9ce4-188dc9b0e956",
+    "values": {
+      "bpm": 79
+    }
+  },
+  {
+    "metric": "heart_rate",
+    "event_id": "8deec8e7-e8b9-5e4b-9696-2b8032011b9e",
+    "values": {
+      "bpm": 79
+    }
+  },
+  {
+    "metric": "heart_rate",
+    "event_id": "5d34252e-6a3c-5d10-a5a3-1772db4d3913",
+    "values": {
+      "bpm": 80
+    }
+  },
+  {
+    "metric": "heart_rate",
+    "event_id": "2a1e34f5-b670-591d-ad83-57b52deeec0f",
+    "values": {
+      "bpm": 81
+    }
+  },
+  {
+    "metric": "heart_rate",
+    "event_id": "34fd6dcd-98bf-5b87-b851-561efdd4a668",
+    "values": {
+      "bpm": 77
+    }
+  },
+  {
+    "metric": "heart_rate",
+    "event_id": "6e9bf994-b90b-5470-aa97-bf3fbfd3360a",
+    "values": {
+      "bpm": 79
+    }
+  },
+  {
+    "metric": "heart_rate",
+    "event_id": "526e6cc1-44c2-5a0b-bd60-d36afc1c10bb",
+    "values": {
+      "bpm": 82
+    }
+  },
+  {
+    "metric": "heart_rate",
+    "event_id": "2098cee9-7f7d-5170-8dbb-d2b95c19f71d",
+    "values": {
+      "bpm": 81
+    }
+  },
+  {
+    "metric": "heart_rate",
+    "event_id": "3c948832-8377-5261-8db7-6bf8525b0669",
+    "values": {
+      "bpm": 80
+    }
+  },
+  {
+    "metric": "heart_rate",
+    "event_id": "49fea2e5-0963-5c38-957d-b7d7a61ab0b6",
+    "values": {
+      "bpm": 83
+    }
+  },
+  {
+    "metric": "heart_rate",
+    "event_id": "ff37c852-8134-55be-a082-491b38da2f9c",
+    "values": {
+      "bpm": 75
+    }
+  },
+  {
+    "metric": "heart_rate",
+    "event_id": "6af70e2d-5bdd-59cb-a892-d7556e6cd438",
+    "values": {
+      "bpm": 80
+    }
+  },
+  {
+    "metric": "heart_rate",
+    "event_id": "9eccf386-7c74-5bcf-97c2-bea4ca644b44",
+    "values": {
+      "bpm": 86
+    }
+  },
+  {
+    "metric": "heart_rate",
+    "event_id": "89600567-ab29-599d-ad49-b4624d7d580d",
+    "values": {
+      "bpm": 81
+    }
+  },
+  {
+    "metric": "heart_rate",
+    "event_id": "bd04a00a-3928-50f6-bbf2-edef4a6033ef",
+    "values": {
+      "bpm": 77
+    }
+  },
+  {
+    "metric": "heart_rate",
+    "event_id": "a6001e64-5883-5207-96b6-2d9b894c1698",
+    "values": {
+      "bpm": 79
+    }
+  },
+  {
+    "metric": "heart_rate",
+    "event_id": "a5ff0557-9a8b-54b2-87d7-825bf2c75f7d",
+    "values": {
+      "bpm": 77
+    }
+  },
+  {
+    "metric": "heart_rate",
+    "event_id": "1df193d1-8a94-5ede-9745-da12761df04b",
+    "values": {
+      "bpm": 80
+    }
+  },
+  {
+    "metric": "heart_rate",
+    "event_id": "2123551a-d0b9-523d-bc30-3b8cbe12441a",
+    "values": {
+      "bpm": 84
+    }
+  },
+  {
+    "metric": "heart_rate",
+    "event_id": "50f1c6e8-03fc-5dcc-a4eb-d856a72b6e72",
+    "values": {
+      "bpm": 81
+    }
+  },
+  {
+    "metric": "heart_rate",
+    "event_id": "f3aa9404-a7ff-5816-b3a3-fc31e7ef547a",
+    "values": {
+      "bpm": 84
+    }
+  },
+  {
+    "metric": "heart_rate",
+    "event_id": "bd60f6c9-b07a-5a26-bcb4-ade498d64773",
+    "values": {
+      "bpm": 82
+    }
+  },
+  {
+    "metric": "heart_rate",
+    "event_id": "fa347886-a015-517e-b23a-2b165cdef653",
+    "values": {
+      "bpm": 85
+    }
+  },
+  {
+    "metric": "heart_rate",
+    "event_id": "6a3117a3-737d-5dd2-9a45-78ce9335b4f0",
+    "values": {
+      "bpm": 77
+    }
+  },
+  {
+    "metric": "heart_rate",
+    "event_id": "e97fd8ee-cf59-5caa-b002-2012ea745b94",
+    "values": {
+      "bpm": 78
+    }
+  },
+  {
+    "metric": "heart_rate",
+    "event_id": "95f10b4e-ec1c-5b2e-95d5-216305d562f0",
+    "values": {
+      "bpm": 76
+    }
+  },
+  {
+    "metric": "heart_rate",
+    "event_id": "f9b7c02f-0921-5969-8d65-61315c01cc2b",
+    "values": {
+      "bpm": 77
+    }
+  },
+  {
+    "metric": "heart_rate",
+    "event_id": "0352cbd8-f6a7-58b4-9e5b-e2d1e7ed7553",
+    "values": {
+      "bpm": 84
+    }
+  },
+  {
+    "metric": "heart_rate",
+    "event_id": "bde270d0-346e-57a2-9e85-9377e1edf010",
+    "values": {
+      "bpm": 80
+    }
+  },
+  {
+    "metric": "heart_rate",
+    "event_id": "cf6699ac-b6d7-567b-bd9a-1c66d037a511",
+    "values": {
+      "bpm": 82
+    }
+  },
+  {
+    "metric": "heart_rate",
+    "event_id": "9b2be140-f22d-5b06-adce-5a7aaa63d2ac",
+    "values": {
+      "bpm": 78
+    }
+  },
+  {
+    "metric": "heart_rate",
+    "event_id": "50f58535-d82d-503f-b834-16844ecee60c",
+    "values": {
+      "bpm": 84
+    }
+  },
+  {
+    "metric": "heart_rate",
+    "event_id": "9a36b370-3aaa-539e-b17a-91b8853f5b32",
+    "values": {
+      "bpm": 88
+    }
+  },
+  {
+    "metric": "heart_rate",
+    "event_id": "3b6b0ebf-efa5-5b60-9b4a-9218c97efdce",
+    "values": {
+      "bpm": 77
+    }
+  },
+  {
+    "metric": "heart_rate",
+    "event_id": "72948ef4-72b8-503b-8649-f6034fd33f1d",
+    "values": {
+      "bpm": 82
+    }
+  },
+  {
+    "metric": "heart_rate",
+    "event_id": "0182a530-c5d3-522e-a7cd-aee6c85a5941",
+    "values": {
+      "bpm": 88
+    }
+  },
+  {
+    "metric": "heart_rate",
+    "event_id": "40e6cdb2-f603-5e89-8f4b-086f81bd675a",
+    "values": {
+      "bpm": 79
+    }
+  },
+  {
+    "metric": "heart_rate",
+    "event_id": "704e6303-85b5-506d-a233-18cd376d064b",
+    "values": {
+      "bpm": 77
+    }
+  },
+  {
+    "metric": "heart_rate",
+    "event_id": "e3a71655-bc8c-5457-a354-91666e3681ef",
+    "values": {
+      "bpm": 78
+    }
+  },
+  {
+    "metric": "heart_rate",
+    "event_id": "1ccd0fb8-6720-546d-9abd-7ae15d691f75",
+    "values": {
+      "bpm": 80
+    }
+  },
+  {
+    "metric": "heart_rate",
+    "event_id": "22ae3b3f-1f81-58b2-8b2a-2e778a8a0f80",
+    "values": {
+      "bpm": 86
+    }
+  },
+  {
+    "metric": "heart_rate",
+    "event_id": "b230edcd-f676-5b4d-a613-11ce5990bc75",
+    "values": {
+      "bpm": 83
+    }
+  },
+  {
+    "metric": "heart_rate",
+    "event_id": "1a233ddb-034b-51bb-9dfc-5286104d0851",
+    "values": {
+      "bpm": 77
+    }
+  },
+  {
+    "metric": "heart_rate",
+    "event_id": "3a64e26b-66e4-5d5b-92a0-c0e3360b87b0",
+    "values": {
+      "bpm": 78
+    }
+  },
+  {
+    "metric": "heart_rate",
+    "event_id": "a5de052c-44dc-57c5-94c6-f0e00507095f",
+    "values": {
+      "bpm": 80
+    }
+  },
+  {
+    "metric": "heart_rate",
+    "event_id": "51eeb3ce-58c7-558d-90de-6ec77f205015",
+    "values": {
+      "bpm": 111
+    }
+  },
+  {
+    "metric": "heart_rate",
+    "event_id": "78b6c0b0-8d93-511a-99e1-5fd00ce20776",
+    "values": {
+      "bpm": 111
+    }
+  },
+  {
+    "metric": "heart_rate",
+    "event_id": "02113ca2-36e9-5712-a4ab-8d69f07b1a7a",
+    "values": {
+      "bpm": 111
+    }
+  },
+  {
+    "metric": "heart_rate",
+    "event_id": "d789d553-7c16-5088-b564-af6eed712d3f",
+    "values": {
+      "bpm": 111
+    }
+  },
+  {
+    "metric": "heart_rate",
+    "event_id": "8af61a10-f6f6-5e3b-bdaf-44147e7a63b7",
+    "values": {
+      "bpm": 111
+    }
+  },
+  {
+    "metric": "heart_rate",
+    "event_id": "1301f833-bc91-5ac0-814a-7b43273dd00b",
+    "values": {
+      "bpm": 111
+    }
+  },
+  {
+    "metric": "heart_rate",
+    "event_id": "f6f9b29b-bae3-532d-ae8a-920cadfe2423",
+    "values": {
+      "bpm": 111
+    }
+  },
+  {
+    "metric": "heart_rate",
+    "event_id": "443f42b3-fa88-56c4-8ad6-af69b595023e",
+    "values": {
+      "bpm": 111
+    }
+  },
+  {
+    "metric": "heart_rate",
+    "event_id": "fd31ac53-b43d-5961-b742-27b46805dae9",
+    "values": {
+      "bpm": 111
+    }
+  },
+  {
+    "metric": "heart_rate",
+    "event_id": "3259d707-997a-5631-b525-fbf86ffa65a5",
+    "values": {
+      "bpm": 111
+    }
+  }
+]

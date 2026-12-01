@@ -1,0 +1,11 @@
+ingest started queries=['ingest_heart_rate', 'ingest_steps', 'ingest_sleep_stages'] trigger=availableNow max_offsets=10000 merge_condition=id_time_days
+ingest rejected metric=heart_rate batch=4 reason=key_mismatch count=20 sample=['deep.heart_rate/1/13612', 'deep.heart_rate/1/13613', 'deep.heart_rate/1/13614']
+ingest rejected metric=heart_rate batch=4 reason=invalid_offset count=20 sample=['deep.heart_rate/0/9054', 'deep.heart_rate/0/9055', 'deep.heart_rate/0/9056']
+ingest rejected metric=heart_rate batch=4 reason=malformed_json count=20 sample=['deep.heart_rate/0/9031', 'deep.heart_rate/0/9032', 'deep.heart_rate/0/9033']
+ingest rejected metric=heart_rate batch=4 reason=missing_field count=20 sample=['deep.heart_rate/0/9038', 'deep.heart_rate/0/9039', 'deep.heart_rate/0/9040']
+ingest rejected metric=heart_rate batch=4 reason=invalid_value count=20 sample=['deep.heart_rate/0/9046', 'deep.heart_rate/0/9047', 'deep.heart_rate/0/9048']
+ingest rejected metric=heart_rate batch=4 reason=identity_mismatch count=20 sample=['deep.heart_rate/0/9058', 'deep.heart_rate/0/9059', 'deep.heart_rate/0/9060']
+ingest rejected metric=heart_rate batch=4 reason=unsupported_schema_version count=20 sample=['deep.heart_rate/0/9066', 'deep.heart_rate/0/9067', 'deep.heart_rate/2/15728']
+ingest conflicting payloads metric=heart_rate batch=4 in_batch=10 stored=50 (first write kept)
+ingest batch metric=heart_rate batch_id=4 kafka_rows=310 rejected={'key_mismatch': 20, 'invalid_offset': 20, 'malformed_json': 20, 'missing_field': 20, 'invalid_value': 20, 'identity_mismatch': 20, 'unsupported_schema_version': 20} valid=170 unique=160 in_batch_duplicates=0 in_batch_conflicts=10 days=3 latency_p50_s=9.1 latency_max_s=9.1 sim_delay_max_s=872 already_stored=150 stored_conflicts=50 inserted=10 lookup_scan={'files': 0, 'bytes': 0, 'rows': 0, 'skipped_manifests': 0} merge_scan={'files': 3, 'bytes': 138349, 'rows': 4781, 'skipped_manifests': 3} seconds={'validate': 3.12, 'dedupe_stats': 0.74, 'lookup': 1.18, 'merge': 0.78, 'total': 6.43}
+ingest stopped queries in 0.0s per_query={'ingest_heart_rate': 0.0, 'ingest_steps': 0.0, 'ingest_sleep_stages': 0.0} exit_code=0

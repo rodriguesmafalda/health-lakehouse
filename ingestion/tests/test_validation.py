@@ -122,3 +122,19 @@ def test_day_predicate_is_bounded():
     assert ingest.day_predicate("t.ts", days[:3]).count(" OR ") == 2
     fallback = ingest.day_predicate("t.ts", days)
     assert " OR " not in fallback and "2026-10-20" in fallback and "2026-11-29" in fallback
+
+
+def test_fault_injection_fires_once_and_only_when_enabled(tmp_path, monkeypatch):
+    exits = []
+    monkeypatch.setattr(ingest.os, "_exit", lambda code: exits.append(code))
+    monkeypatch.setattr(ingest.logging, "shutdown", lambda: None)
+    disabled = ingest.Config(checkpoint_root=str(tmp_path), fault_after_commit="")
+    ingest.crash_if_fault_requested("heart_rate", 1, disabled)
+    other_batch = ingest.Config(checkpoint_root=str(tmp_path), fault_after_commit="heart_rate:2")
+    ingest.crash_if_fault_requested("heart_rate", 1, other_batch)
+    assert exits == []
+    enabled = ingest.Config(checkpoint_root=str(tmp_path), fault_after_commit="heart_rate:1")
+    ingest.crash_if_fault_requested("heart_rate", 1, enabled)
+    ingest.crash_if_fault_requested("heart_rate", 1, enabled)  # the restarted process
+    assert exits == [1], "crashes once; the marker file prevents a crash loop"
+    assert (tmp_path / "fault-injected-heart_rate-1").exists()

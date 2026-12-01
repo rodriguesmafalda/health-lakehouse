@@ -1,0 +1,23 @@
+{
+  "heart_rate": {
+    "row_count": 38055,
+    "distinct_event_ids": 38055,
+    "content_fingerprint": "-1727758818803157830",
+    "invalid_rows": 0,
+    "ingestion_batches": 4
+  },
+  "steps": {
+    "row_count": 11822,
+    "distinct_event_ids": 11822,
+    "content_fingerprint": "6503728765315572889",
+    "invalid_rows": 0,
+    "ingestion_batches": 2
+  },
+  "sleep_stages": {
+    "row_count": 5157,
+    "distinct_event_ids": 5157,
+    "content_fingerprint": "-1743207182106405269",
+    "invalid_rows": 0,
+    "ingestion_batches": 1
+  }
+}
