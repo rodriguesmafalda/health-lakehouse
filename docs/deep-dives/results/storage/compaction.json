@@ -1,0 +1,47 @@
+{
+  "heart_rate": {
+    "rewrite_data_files": {
+      "rewritten_data_files_count": 634,
+      "added_data_files_count": 31,
+      "rewritten_bytes_count": 20872312,
+      "failed_data_files_count": 0,
+      "removed_delete_files_count": 0
+    },
+    "rewrite_data_files_seconds": 10.7,
+    "rewrite_manifests": {
+      "rewritten_manifests_count": 36,
+      "added_manifests_count": 1
+    },
+    "rewrite_manifests_seconds": 1.09
+  },
+  "steps": {
+    "rewrite_data_files": {
+      "rewritten_data_files_count": 266,
+      "added_data_files_count": 31,
+      "rewritten_bytes_count": 9312400,
+      "failed_data_files_count": 0,
+      "removed_delete_files_count": 0
+    },
+    "rewrite_data_files_seconds": 2.63,
+    "rewrite_manifests": {
+      "rewritten_manifests_count": 56,
+      "added_manifests_count": 1
+    },
+    "rewrite_manifests_seconds": 0.41
+  },
+  "sleep_stages": {
+    "rewrite_data_files": {
+      "rewritten_data_files_count": 93,
+      "added_data_files_count": 2,
+      "rewritten_bytes_count": 3516101,
+      "failed_data_files_count": 0,
+      "removed_delete_files_count": 0
+    },
+    "rewrite_data_files_seconds": 0.99,
+    "rewrite_manifests": {
+      "rewritten_manifests_count": 24,
+      "added_manifests_count": 1
+    },
+    "rewrite_manifests_seconds": 0.31
+  }
+}
