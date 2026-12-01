@@ -1,6 +1,6 @@
 """Run profiles, synthetic user profiles, and seeded random streams.
 
-Parameter sources are documented in the README ("Generator").
+Parameter sources are documented in docs/technical-reference.md ("Generator").
 """
 
 import random

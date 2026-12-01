@@ -1,7 +1,7 @@
 -- Health lakehouse tables: Iceberg v2, Parquet data files.
 -- Ingestion runs this with IF NOT EXISTS on startup. It is the single source of DDL.
 --
--- Conventions (details in README "Data model"):
+-- Conventions (details in docs/technical-reference.md "Data model"):
 --   * All timestamps are UTC (spark.sql.session.timeZone = UTC).
 --     Local time = UTC + utc_offset_minutes (offset in effect when the event was recorded).
 --   * Intervals are half-open: [start, end).
@@ -10,7 +10,7 @@
 --     immutable event and is excluded from conflict comparison. Existing tables get these
 --     columns via ALTER TABLE in ingestion (CREATE TABLE IF NOT EXISTS does not migrate).
 --   * Columns are nullable at the table level. Required fields are enforced by ingestion
---     validation (see README). Rejected rows are dropped and counted, never stored.
+--     validation (see docs/technical-reference.md). Rejected rows are dropped and counted, never stored.
 --   * The declared sort order is a write-time request, not a guarantee about file layout.
 --   * No semicolons inside comments or strings: statements are split on them.
 

@@ -3,7 +3,7 @@ using allowlisted functions only.
 
 This narrows what the API accepts. It is NOT a security boundary: sqlglot and Spark parse
 SQL independently and may disagree, the allowlist grants read access to every listed
-relation, and expensive queries are bounded only by the timeout. See README "HTTP API".
+relation, and expensive queries are bounded only by the timeout. See docs/technical-reference.md "HTTP API".
 """
 
 import re

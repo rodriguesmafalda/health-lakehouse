@@ -1,4 +1,4 @@
-"""Shared fixtures and the validation contract from README "Data model" (test oracle)."""
+"""Shared fixtures and the validation contract from docs/technical-reference.md "Data model" (test oracle)."""
 
 import re
 from datetime import date, datetime, timedelta

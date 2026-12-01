@@ -1,0 +1,15 @@
+== 2026-12-01T15:39:58Z spark image rebuild from scratch (--no-cache --pull)
+rc=1 seconds=1 (FAILED: --pull hit a Docker Hub auth error on the host; the python line came from the previous image) python=Python 3.13.18
+other images rebuilt rc=0
+== generator (unit + Kafka integration)
+32 passed in 47.47s
+== ingestion + analytical
+52 passed in 138.73s (0:02:18)
+== api (unit + integration)
+    logger.warn(f"ReleaseExecute failed with exception: {e}.")
+126 passed, 2 warnings in 49.70s
+== eval references on lake.eval
+references executed: 12
+== smoke
+smoke PASS lines: 10
+== spark image rebuild from scratch, retried without --pull (Docker Hub auth error on the host; base image from the local cache): rc=0 seconds=34 python=Python 3.13.18 pyspark_python=/opt/venv/bin/python

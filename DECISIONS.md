@@ -80,7 +80,7 @@ Tested with Podman's Docker-compatible CLI; not yet tested with Docker Desktop o
 
 ## Step 1: data model (2026-11-30)
 
-Full semantics are in README "Data model". DDL is in `sql/schema.sql`.
+Full semantics are in docs/technical-reference.md "Data model". DDL is in `sql/schema.sql`.
 
 **D8. Three tables, one per metric, with a minimal schema.** Each field has a named use:
 `activity_context` (resting HR, bias analysis), `session_id` (grouping a night, awakenings),
@@ -137,7 +137,7 @@ check failed.
 
 ## Step 2: synthetic generator (2026-11-30)
 
-Details are in README "Generator".
+Details are in docs/technical-reference.md "Generator".
 
 **D18. Two layers: physiology, then device.** The device samples physiology, skips unworn
 time, and delays delivery. It never alters measurements. Separate seeded streams per
@@ -179,7 +179,7 @@ dependencies. The system tz database in `python:3.13.18-slim` is used, with no `
 
 ## Step 3: Kafka publishing (2026-11-30)
 
-Details are in README "Kafka publishing".
+Details are in docs/technical-reference.md "Kafka publishing".
 
 **D26. confluent-kafka 2.16.1, isolated in `publisher.py`.** Real idempotent producer,
 bounded buffer with `BufferError`, delivery reports, prebuilt packages for cp313 on arm64 and
@@ -225,7 +225,7 @@ idempotent dedupe (needs fault injection).
 
 ## Step 4: Spark ingestion (2026-12-01)
 
-Details are in README "Ingestion".
+Details are in docs/technical-reference.md "Ingestion".
 
 **D34. One query per metric, independent checkpoints, native SQL only.** Three queries in one
 local-mode session. A failure in any query stops the others and exits 1 (Compose restarts
@@ -284,7 +284,7 @@ deep dive.
 
 ## Step 5: query layer (2026-12-01)
 
-Details are in README "Query layer".
+Details are in docs/technical-reference.md "Query layer".
 
 **D43. Row-level views plus aggregating query files.** Measured: only filters on the raw UTC
 timestamp reach Iceberg. A derived `local_date` filter selected 10 of 10 files, while the
@@ -319,7 +319,7 @@ needs all columns (fixtures pad metadata with NULL).
 
 ## Step 6: HTTP API (2026-12-01)
 
-Details are in README "HTTP API".
+Details are in docs/technical-reference.md "HTTP API".
 
 **D48. FastAPI + a persistent Spark Connect server, optional profile.** Spark Connect reuses
 the same image, configuration and catalog, with no second engine. Client
@@ -360,7 +360,7 @@ with 0 missing and 0 extra per metric. This is identity only, not payload compar
 
 ## Step 7: natural-language querying (2026-12-01)
 
-Details are in README "Natural-language questions".
+Details are in docs/technical-reference.md "Natural-language questions".
 
 **D55. Python 3.13 everywhere.** The Spark image ran Ubuntu 22.04's Python 3.10 (end of life).
 It now uses Python 3.13 from the deadsnakes PPA in a venv (`PYSPARK_PYTHON` /
@@ -449,7 +449,9 @@ tables would have kept original-generator rows wherever starts coincided (insert
 - Demonstration, evaluation and benchmark datasets reconciled with `scripts/reconcile.py`:
   Kafka distinct valid ids equal table ids, no duplicate ids, and for the two deterministic
   backfills the table ids equal the ids the current generator produces.
-- Generator version of all three datasets: commit `d47c80f` (source hash `0a2e7709a95a`).
+- Generator version of all three datasets: commit `f7d2eb5` (source hash `0a2e7709a95a`).
+- Git history was later rewritten (with approval) to the author's personal identity, so every
+  commit hash changed (the generator commit was `d47c80f` before); file contents are identical.
 - Historical measurements are kept and labelled. New ones record workload, configuration and
   method. Throughput is not compared across workloads without explaining the difference.
 - Found while measuring: the API container failed to start (`main.py` imported `nl`, which
@@ -459,44 +461,52 @@ tables would have kept original-generator rows wherever starts coincided (insert
   services) re-sent the 7-day history. Ingestion absorbed every copy as a duplicate. Use
   `up --no-deps` for the API profile when the generator should stay stopped.
 
+**D65. Deep dives scoped to what proves the guarantees, timeboxed.** Reliability: one
+deterministic crash in the dangerous window (after the Iceberg commit, before the checkpoint
+commit) through a test-only, once-only fault hook (`INGEST_FAULT_AFTER_COMMIT`, marker file
+under the checkpoint root, so a restart cannot loop); a fresh-checkpoint replay; injected
+duplicates, conflicts and seven kinds of invalid message. Storage: small-batch streaming,
+default bin-pack compaction, the same queries before and after, pruning re-validated.
+Verification by reconciliation and a fingerprint over every column, not by row counts alone.
+- Result worth keeping: bin-pack compaction removed per-user file skipping (single-user queries
+  selected about 4× more rows) while making the all-user queries 1.7-2.6× faster.
+- Left out on purpose (documented as future tests): random kill loop, dependency outages,
+  concurrent compaction, sort compaction, bucket layouts, snapshot expiry, orphan removal.
+- Details: docs/deep-dives/reliability.md and docs/deep-dives/storage.md.
+
 ## Storage deep-dive backlog (observations to preserve)
 
 - Small files: each streaming commit writes about 4 files per touched day partition (writes
   rebalanced over `spark.sql.shuffle.partitions=4`), even for 20 rows. The 30-day medium table
   had 127 files for 2.2M rows (about 60 MB).
 - Late events add files to old partitions.
-- Declared sort order vs physical layout: not yet measured (D14).
+- Declared sort order vs physical layout: measured indirectly in the storage deep dive. Small
+  streaming files sorted by user enable per-file skipping; bin-pack compaction loses it (D65).
 - Pruning metrics are planning-level (files and bytes selected, rows returned). Actual storage
   I/O is not visible in the Spark plan.
 
 ## Pre-submission checklist
 
-- [ ] Verify the literature references in README "Parameters and sources" (cited from memory
-      by AI, not yet checked against the sources).
-- [ ] Keep the measured generator results in the final README, especially the sampling-bias
-      experiment: naive mean HR 85.4 bpm vs minute-bucketed 74.8 bpm (small profile, seed 42,
-      end date 2026-10-26). Re-measure on the lake in Step 5 (Q5).
-- [ ] Final regression run: generator tests (unit + Kafka integration), infrastructure smoke test
-      (`scripts/smoke.sh`), ingestion + analytical tests, and API tests.
-- [ ] Keep the documented limitations: incomplete sleep sessions while catching up, nominal-24h
-      coverage (can exceed 100%), repeated scans from CTE reuse (D47), Q6 population = users
-      observed within the requested range.
-- [ ] Re-run the measured numbers (profiles, resources) after the final changes.
-- [ ] Docker VM disk on the dev machine is 92% full (about 26 GB of reclaimable images). Unrelated to
-      the project, but it triggered the SeaweedFS volume issue (D41). Reviewers need a few GB free.
-- [ ] Final verification on a clean, project-specific deployment (`docker compose down -v`, then
-      `docker compose up`), only with approval to delete the volumes. Existing dev topics hold
-      records produced before the partitioner change (D41), so their key-to-partition mapping
-      is mixed. Do not delete unrelated Docker resources.
-- [ ] Avoid further large benchmarks until the Docker VM disk issue is resolved.
+- [x] Literature references verified on PubMed (the two books excepted), see analysis/REPORT.md.
+- [x] Sampling-bias results kept, for both generator versions, with the simulated true mean.
+- [x] Final regression run on 2026-12-01: generator 32, ingestion and analytical 52, API 126,
+      smoke 10 checks, all 12 evaluation references; Spark image rebuilt with `--no-cache`
+      (docs/deep-dives/results/final-verification.log).
+- [x] Documented limitations kept: incomplete sleep sessions while catching up, nominal-24h
+      coverage, repeated scans from CTE reuse (D47), Q6 population, minute-bucketing bias.
+- [x] Measured numbers re-run with the updated generator; historical figures labelled.
+- [x] Docker VM disk: now about 60 GB free; the earlier 92%-full condition no longer applies.
+- [x] Clean project-specific deployment: the four `health-lakehouse` volumes were reset with
+      approval (D64) and all data reloaded and reconciled. Unrelated resources untouched.
 - [ ] Supply chain: the Spark image installs Python 3.13 from the deadsnakes PPA (third party),
-      fetching its signing key at build time by fingerprint. Neither is pinned by hash. Consider a
-      `python:3.13`-based Spark image if this matters for the reviewer.
-- [ ] The Anthropic refusal fallback uses a beta flag (`server-side-fallback-2026-07-01`).
-- [ ] Real-model NL evaluation: run only after approval of provider and cost, then copy the
-      report from api/eval/results/ into the README.
-- [ ] Benchmark leftovers: `bench.*`/`benchm.*` topics and `lake.bench`/`lake.benchm` tables.
-      Remove them, or reset with `docker compose down -v`, before the final run.
+      fetching its signing key at build time by fingerprint. Neither is pinned by hash.
+      Documented as a known limitation.
+- [ ] The Anthropic provider uses a beta refusal-fallback flag; not used by the free evaluation.
+- [ ] Real-model NL evaluation on the Gemini free tier: hardening done (per-call rate limits,
+      quota errors separated, resumable); waiting for the project's quota values.
+- [x] Experiment and benchmark data (`bench.*`, `deep.*`, `lake.bench`, `lake.deep`,
+      `lake.storage`) are isolated from `lake.health` and `lake.eval`; kept so the deep-dive
+      results can be inspected. `docker compose down -v` removes them with everything else.
 
 ## AI corrections
 

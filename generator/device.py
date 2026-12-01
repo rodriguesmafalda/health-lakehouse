@@ -20,7 +20,7 @@ from profiles import UserProfile, rng_for
 
 NAMESPACE = uuid.UUID("5d1c6a8e-3f0b-4c2a-9e57-6b8f1a2d4c90")  # fixed forever: ids depend on it
 
-# Heart-rate sampling (empirically informed engineering assumptions, see README "Generator"):
+# Heart-rate sampling (empirically informed engineering assumptions, see docs/technical-reference.md "Generator"):
 # outside workouts each user has a sparse background interval (profile, ~3-7 min); walking is
 # sampled twice as often; a workout session samples densely. Each gap is jittered.
 WORKOUT_HR_INTERVAL_S = 5
