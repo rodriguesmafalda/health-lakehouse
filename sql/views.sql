@@ -97,31 +97,34 @@ CREATE OR REPLACE VIEW lake.health.sleep_sessions (
   segments            COMMENT 'number of observed segments',
   sleep_efficiency    COMMENT 'total_sleep_min / time_in_bed_min, between 0 and 1'
 ) COMMENT 'One row per sleep session, from the segments observed so far. May be incomplete while ingestion catches up.'
-AS WITH seg AS (
+AS WITH timed_segments AS (
   SELECT *, (unix_micros(stage_end) - unix_micros(stage_start)) / 6e7 AS minutes
   FROM lake.health.sleep_stages
-), bounds AS (
+), session_bounds AS (
   SELECT session_id,
          min(CASE WHEN stage <> 'wake' THEN stage_start END) AS onset,
          max(CASE WHEN stage <> 'wake' THEN stage_end END) AS last_sleep_end
-  FROM seg GROUP BY session_id
+  FROM timed_segments GROUP BY session_id
 )
 SELECT
-  s.user_id,
-  s.session_id,
-  to_date(timestampadd(MINUTE, min_by(s.utc_offset_minutes, s.stage_start), min(s.stage_start)) - INTERVAL 12 HOURS),
-  min(s.stage_start),
-  max(s.stage_end),
-  sum(s.minutes),
-  b.onset,
-  sum(CASE WHEN s.stage <> 'wake' THEN s.minutes ELSE 0 END),
-  sum(CASE WHEN s.stage = 'n1' THEN s.minutes ELSE 0 END),
-  sum(CASE WHEN s.stage = 'n2' THEN s.minutes ELSE 0 END),
-  sum(CASE WHEN s.stage = 'n3' THEN s.minutes ELSE 0 END),
-  sum(CASE WHEN s.stage = 'rem' THEN s.minutes ELSE 0 END),
-  sum(CASE WHEN s.stage = 'wake' AND s.stage_start >= b.onset AND s.stage_end <= b.last_sleep_end THEN s.minutes ELSE 0 END),
-  count(CASE WHEN s.stage = 'wake' AND s.stage_start >= b.onset AND s.stage_end <= b.last_sleep_end THEN 1 END),
+  segment.user_id,
+  segment.session_id,
+  to_date(timestampadd(MINUTE, min_by(segment.utc_offset_minutes, segment.stage_start), min(segment.stage_start))
+          - INTERVAL 12 HOURS),
+  min(segment.stage_start),
+  max(segment.stage_end),
+  sum(segment.minutes),
+  bounds.onset,
+  sum(CASE WHEN segment.stage <> 'wake' THEN segment.minutes ELSE 0 END),
+  sum(CASE WHEN segment.stage = 'n1' THEN segment.minutes ELSE 0 END),
+  sum(CASE WHEN segment.stage = 'n2' THEN segment.minutes ELSE 0 END),
+  sum(CASE WHEN segment.stage = 'n3' THEN segment.minutes ELSE 0 END),
+  sum(CASE WHEN segment.stage = 'rem' THEN segment.minutes ELSE 0 END),
+  sum(CASE WHEN segment.stage = 'wake' AND segment.stage_start >= bounds.onset
+            AND segment.stage_end <= bounds.last_sleep_end THEN segment.minutes ELSE 0 END),
+  count(CASE WHEN segment.stage = 'wake' AND segment.stage_start >= bounds.onset
+              AND segment.stage_end <= bounds.last_sleep_end THEN 1 END),
   count(*),
-  sum(CASE WHEN s.stage <> 'wake' THEN s.minutes ELSE 0 END) / sum(s.minutes)
-FROM seg s JOIN bounds b ON s.session_id = b.session_id
-GROUP BY s.user_id, s.session_id, b.onset, b.last_sleep_end;
+  sum(CASE WHEN segment.stage <> 'wake' THEN segment.minutes ELSE 0 END) / sum(segment.minutes)
+FROM timed_segments segment JOIN session_bounds bounds ON segment.session_id = bounds.session_id
+GROUP BY segment.user_id, segment.session_id, bounds.onset, bounds.last_sleep_end;

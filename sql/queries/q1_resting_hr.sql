@@ -2,7 +2,7 @@
 -- Params: :user, :from, :to (local dates, inclusive).
 -- Resting HR here = minute-bucketed mean of readings the device labelled 'rest'
 -- (average within each minute, then across minutes).
-WITH minutes AS (
+WITH rest_minutes AS (
   SELECT local_date, minute_utc, avg(bpm) AS bpm, count(*) AS readings
   FROM lake.health.hr_readings
   WHERE user_id = :user
@@ -16,6 +16,6 @@ SELECT local_date,
        round(avg(bpm), 2) AS resting_hr_bpm,
        count(*)           AS minutes,
        sum(readings)      AS readings
-FROM minutes
+FROM rest_minutes
 GROUP BY local_date
 ORDER BY local_date

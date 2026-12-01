@@ -12,7 +12,7 @@ selected by planning).
 import os
 import sys
 import time
-from datetime import date, datetime, timedelta, timezone
+from datetime import UTC, date, datetime, timedelta
 
 SQL_DIR = os.path.join(os.path.dirname(os.path.abspath(__file__)), "..", "sql", "queries")
 sys.path.insert(0, os.path.join(os.path.dirname(os.path.abspath(__file__)), "..", "ingestion"))
@@ -28,7 +28,7 @@ def _instant(value: str) -> datetime:
     parsed = datetime.fromisoformat(value.replace("Z", "+00:00"))
     if parsed.tzinfo is None:
         raise ValueError("timestamp needs an explicit zone, e.g. 2026-11-30T08:00:00Z")
-    return parsed.astimezone(timezone.utc)
+    return parsed.astimezone(UTC)
 
 
 def _user(value: str) -> str:
@@ -72,16 +72,16 @@ def parse_params(name: str, raw: dict[str, str]) -> dict:
         params[key] = _parse(key, parser, raw[key])
     for key, (parser, default) in optional.items():
         params[key] = _parse(key, parser, raw[key]) if key in raw else default
-    for lo, hi in (("from", "to"), ("start", "end")):
-        if lo in params:
-            if params[lo] > params[hi]:
-                raise ValueError(f"{lo} must not be after {hi}")
-            if params[hi] - params[lo] > timedelta(days=MAX_RANGE_DAYS):
+    for range_start, range_end in (("from", "to"), ("start", "end")):
+        if range_start in params:
+            if params[range_start] > params[range_end]:
+                raise ValueError(f"{range_start} must not be after {range_end}")
+            if params[range_end] - params[range_start] > timedelta(days=MAX_RANGE_DAYS):
                 raise ValueError(f"range longer than {MAX_RANGE_DAYS} days")
     return params
 
 
-def _parse(key, parser, value):
+def _parse(key: str, parser, value: str):
     try:
         return parser(value)
     except ValueError as exc:
@@ -89,8 +89,9 @@ def _parse(key, parser, value):
 
 
 def sql_for(name: str, namespace: str = "lake.health") -> str:
-    with open(os.path.join(SQL_DIR, QUERIES[name][0])) as f:
-        return f.read().replace("lake.health.", f"{namespace}.")
+    """The query's SQL text, pointed at `namespace`."""
+    with open(os.path.join(SQL_DIR, QUERIES[name][0])) as sql_file:
+        return sql_file.read().replace("lake.health.", f"{namespace}.")
 
 
 def run(spark, name: str, params: dict, namespace: str = "lake.health"):
@@ -127,7 +128,8 @@ def main(argv: list[str]) -> int:
     spark = SparkSession.builder.appName(f"query-{name}").getOrCreate()
     spark.sparkContext.setLogLevel("ERROR")
     df, rows, seconds, scan = run(spark, name, params)
-    print(f"\n{name}: {QUERIES[name][0]}  params={ {k: str(v) for k, v in params.items()} }")
+    printable_params = {key: str(value) for key, value in params.items()}
+    print(f"\n{name}: {QUERIES[name][0]}  params={printable_params}")
     if rows:
         spark.createDataFrame(rows, df.schema).show(200, truncate=False)
     else:

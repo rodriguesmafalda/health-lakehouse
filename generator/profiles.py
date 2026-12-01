@@ -44,6 +44,7 @@ class UserProfile:
 
 
 def make_user(seed: int, index: int) -> UserProfile:
+    """Draw one user's stable traits from a stream that depends only on (seed, index)."""
     rng = random.Random(f"{seed}|user|{index}")
     return UserProfile(
         user_id=f"user-{index:04d}",
@@ -63,8 +64,9 @@ def make_user(seed: int, index: int) -> UserProfile:
     )
 
 
-def make_users(seed: int, n: int) -> list[UserProfile]:
-    return [make_user(seed, i) for i in range(1, n + 1)]
+def make_users(seed: int, user_count: int) -> list[UserProfile]:
+    """Users numbered from 1, so adding users never changes the existing ones."""
+    return [make_user(seed, index) for index in range(1, user_count + 1)]
 
 
 def rng_for(seed: int, user_id: str, day: date, concern: str) -> random.Random:

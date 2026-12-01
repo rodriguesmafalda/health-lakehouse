@@ -23,19 +23,21 @@ SCHEMA = "event_id STRING, user_id STRING, event_time TIMESTAMP, bpm INT"
 EXPECTED_EVENTS = 4
 
 
-def check(condition, message):
+def check(condition: bool, message: str) -> None:
     print(("PASS  " if condition else "FAIL  ") + message, flush=True)
     if not condition:
         sys.exit(1)
 
 
-def event(n):
+def event(number: int) -> dict:
     # Two event days so the table has two partitions.
-    return {"event_id": f"e{n}", "user_id": "u1", "event_time": f"2026-11-0{1 + n % 2}T08:00:{n:02d}Z", "bpm": 60 + n}
+    day = 1 + number % 2
+    return {"event_id": f"e{number}", "user_id": "u1", "event_time": f"2026-11-0{day}T08:00:{number:02d}Z",
+            "bpm": 60 + number}
 
 
 def produce(spark, topic, events):
-    rows = [(e["user_id"], json.dumps(e)) for e in events]
+    rows = [(smoke_event["user_id"], json.dumps(smoke_event)) for smoke_event in events]
     (spark.createDataFrame(rows, "key STRING, value STRING")
      .write.format("kafka")
      .option("kafka.bootstrap.servers", BOOTSTRAP)
@@ -51,7 +53,7 @@ def check_versions(spark):
 
 
 def check_kafka(spark, topic):
-    produce(spark, topic, [event(n) for n in range(3)])
+    produce(spark, topic, [event(number) for number in range(3)])
     read = (spark.read.format("kafka")
             .option("kafka.bootstrap.servers", BOOTSTRAP)
             .option("subscribe", topic)
@@ -74,11 +76,11 @@ def check_iceberg(spark):
         ('e3', 'u1', TIMESTAMP '2026-11-01 09:00:00', 63)
         AS s(event_id, user_id, event_time, bpm)""").createOrReplaceTempView("src")
     spark.sql(f"MERGE INTO {BASIC} t USING src s ON t.event_id = s.event_id WHEN NOT MATCHED THEN INSERT *")
-    e3 = spark.table(BASIC).where("event_id = 'e3'").count()
-    check(e3 == 2, "MERGE alone does NOT dedupe within its source: e3 inserted twice (why we dedupe first)")
+    e3_rows = spark.table(BASIC).where("event_id = 'e3'").count()
+    check(e3_rows == 2, "MERGE alone does NOT dedupe within its source: e3 inserted twice (why we dedupe first)")
 
-    paths = [r.file_path for r in spark.sql(f"SELECT file_path FROM {BASIC}.files").collect()]
-    check(len(paths) > 0 and all(p.startswith("s3://warehouse/") for p in paths),
+    paths = [row.file_path for row in spark.sql(f"SELECT file_path FROM {BASIC}.files").collect()]
+    check(len(paths) > 0 and all(path.startswith("s3://warehouse/") for path in paths),
           f"Iceberg data files written to SeaweedFS ({len(paths)} files under s3://warehouse/)")
     check(spark.table(f"{BASIC}.partitions").count() == 2, "Table partitioned by day: 2 partitions")
     check(spark.table(f"{BASIC}.snapshots").count() == 2, "One snapshot per commit (INSERT, MERGE)")
@@ -86,10 +88,10 @@ def check_iceberg(spark):
 
 def upsert(batch, batch_id):
     """Dedupe the micro-batch, then insert-only MERGE (first write wins)."""
-    first = Window.partitionBy("event_id").orderBy("partition", "offset")
-    deduped = (batch.withColumn("rn", F.row_number().over(first))
-               .where("rn = 1")
-               .drop("rn", "partition", "offset"))
+    by_kafka_position = Window.partitionBy("event_id").orderBy("partition", "offset")
+    deduped = (batch.withColumn("copy_number", F.row_number().over(by_kafka_position))
+               .where("copy_number = 1")
+               .drop("copy_number", "partition", "offset"))
     deduped.createOrReplaceTempView("batch")
     deduped.sparkSession.sql(
         f"MERGE INTO {EVENTS} t USING batch s ON t.event_id = s.event_id WHEN NOT MATCHED THEN INSERT *")
@@ -102,43 +104,44 @@ def run_stream(spark, topic, checkpoint):
              .option("subscribe", topic)
              .option("startingOffsets", "earliest")
              .load()
-             .select(F.from_json(F.col("value").cast("string"), SCHEMA).alias("e"), "partition", "offset")
-             .select("e.*", "partition", "offset")
+             .select(F.from_json(F.col("value").cast("string"), SCHEMA).alias("event"), "partition", "offset")
+             .select("event.*", "partition", "offset")
              .writeStream.foreachBatch(upsert)
              .option("checkpointLocation", checkpoint)
              .trigger(availableNow=True)
              .start())
     query.awaitTermination()
-    return sum(p["numInputRows"] for p in query.recentProgress)
+    return sum(progress["numInputRows"] for progress in query.recentProgress)
 
 
 def table_state(spark):
-    row = spark.sql(f"SELECT count(*) AS n, count(DISTINCT event_id) AS ids FROM {EVENTS}").first()
-    return row.n, row.ids
+    """(rows, distinct event ids) in the smoke events table."""
+    row = spark.sql(f"SELECT count(*) AS row_count, count(DISTINCT event_id) AS ids FROM {EVENTS}").first()
+    return row.row_count, row.ids
 
 
 def check_ingestion(spark, topic, run_id):
     spark.sql(f"DROP TABLE IF EXISTS {EVENTS} PURGE")
     spark.sql(f"CREATE TABLE {EVENTS} ({SCHEMA}) USING iceberg PARTITIONED BY (days(event_time))")
-    ckpt_a = f"/checkpoints/smoke-{run_id}/a"
-    ckpt_b = f"/checkpoints/smoke-{run_id}/b"
+    checkpoint_a = f"/checkpoints/smoke-{run_id}/a"
+    checkpoint_b = f"/checkpoints/smoke-{run_id}/b"
 
     # 1. Duplicates inside one micro-batch.
     produce(spark, topic, [event(1), event(1), event(2), event(3), event(3)])
-    read = run_stream(spark, topic, ckpt_a)
+    read = run_stream(spark, topic, checkpoint_a)
     check((read, table_state(spark)) == (5, (3, 3)), f"In-batch duplicates: read {read}, stored 3 unique rows")
 
     # 2. Restart with the same checkpoint and no new data: nothing is reprocessed.
-    read = run_stream(spark, topic, ckpt_a)
+    read = run_stream(spark, topic, checkpoint_a)
     check((read, table_state(spark)) == (0, (3, 3)), f"Restart, same checkpoint: read {read}, table unchanged")
 
     # 3. New data on the same checkpoint: only new offsets are read; a re-sent old id is ignored.
     produce(spark, topic, [event(4), event(1)])
-    read = run_stream(spark, topic, ckpt_a)
+    read = run_stream(spark, topic, checkpoint_a)
     check((read, table_state(spark)) == (2, (4, 4)), f"Same checkpoint, new offsets: read {read}, 1 new row")
 
     # 4. Fresh checkpoint: all offsets are replayed; MERGE makes the replay a no-op.
-    read = run_stream(spark, topic, ckpt_b)
+    read = run_stream(spark, topic, checkpoint_b)
     check((read, table_state(spark)) == (7, (4, 4)), f"Fresh checkpoint replay: read {read}, table unchanged")
 
 

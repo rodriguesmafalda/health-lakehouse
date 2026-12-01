@@ -49,7 +49,8 @@ def producer_config(bootstrap: str, **overrides) -> dict:
 def check_topics(producer: Producer, topic_prefix: str, timeout: float = 15.0) -> None:
     """Fail fast if the broker is unreachable or a topic is missing (auto-create is off)."""
     metadata = producer.list_topics(timeout=timeout)  # raises KafkaException when unreachable
-    missing = [topic_prefix + m for m in METRICS if topic_prefix + m not in metadata.topics]
+    expected_topics = [topic_prefix + metric for metric in METRICS]
+    missing = [topic for topic in expected_topics if topic not in metadata.topics]
     if missing:
         raise RuntimeError(f"missing Kafka topics {missing}: run kafka-init or create them first")
 
@@ -77,34 +78,37 @@ def publish(records, producer: Producer, topic_prefix: str = DEFAULT_TOPIC_PREFI
     backpressure_waits = 0
     errors: list[str] = []
 
-    def on_delivery(err, msg):
-        if err is None:
-            acked[msg.topic()] += 1
+    def on_delivery(error, message) -> None:
+        topic = message.topic()
+        if error is None:
+            acked[topic] += 1
             return
-        failed[msg.topic()] += 1
-        if len(errors) < 5:
-            errors.append(f"{msg.topic()}: {err}")
-            log.error("delivery failed topic=%s error=%s", msg.topic(), err)
-        if err.fatal():
+        failed[topic] += 1
+        if len(errors) < 5:  # keep the summary short; the count is in `failed`
+            errors.append(f"{topic}: {error}")
+            log.error("delivery failed topic=%s error=%s", topic, error)
+        if error.fatal():
             stop.set()
 
     started = last_log = time.monotonic()
-    simulated = None
+    last_delivered_us = None
 
     def maybe_log() -> None:
         nonlocal last_log
         if time.monotonic() - last_log >= log_every:
             last_log = time.monotonic()
-            _log_progress(queued, acked, failed, len(producer), started, simulated)
+            _log_progress(queued, acked, failed, len(producer), started, last_delivered_us)
 
     for delivered_us, metric, event in records:
         if stop.is_set():
             break
-        while live and not stop.is_set() and delivered_us / 1e6 > time.time():
-            _wait(producer, stop, min(log_every, delivered_us / 1e6 - time.time()))
+        delivered_s = delivered_us / 1e6
+        while live and not stop.is_set() and delivered_s > time.time():
+            _wait(producer, stop, min(log_every, delivered_s - time.time()))
             maybe_log()  # keep reporting while idle between simulated uploads
         if rate:
-            _wait(producer, stop, started + sum(queued.values()) / rate - time.monotonic())
+            next_slot = started + sum(queued.values()) / rate
+            _wait(producer, stop, next_slot - time.monotonic())
         if stop.is_set():
             break
 
@@ -122,28 +126,36 @@ def publish(records, producer: Producer, topic_prefix: str = DEFAULT_TOPIC_PREFI
                 backpressure_waits += 1
                 producer.poll(0.5)
         producer.poll(0)
-        simulated = delivered_us
+        last_delivered_us = delivered_us
         maybe_log()
 
     interrupted = stop.is_set()
     undelivered = producer.flush(flush_timeout)
     elapsed = time.monotonic() - started
+    total_acked = sum(acked.values())
     summary = {
-        "queued": sum(queued.values()), "acked": sum(acked.values()),
-        "failed": sum(failed.values()), "undelivered": undelivered,
-        "backpressure_waits": backpressure_waits, "interrupted": interrupted,
-        "seconds": round(elapsed, 1), "acked_per_s": round(sum(acked.values()) / max(elapsed, 1e-9)),
-        "acked_by_topic": dict(acked), "errors": errors,
+        "queued": sum(queued.values()),
+        "acked": total_acked,
+        "failed": sum(failed.values()),
+        "undelivered": undelivered,
+        "backpressure_waits": backpressure_waits,
+        "interrupted": interrupted,
+        "seconds": round(elapsed, 1),
+        "acked_per_s": round(total_acked / max(elapsed, 1e-9)),
+        "acked_by_topic": dict(acked),
+        "errors": errors,
     }
-    log.info("summary %s", " ".join(f"{k}={v}" for k, v in summary.items() if k != "errors"))
+    log.info("summary %s", " ".join(f"{name}={value}" for name, value in summary.items() if name != "errors"))
     return summary
 
 
-def _log_progress(queued, acked, failed, in_buffer, started, simulated_us) -> None:
+def _log_progress(queued: Counter, acked: Counter, failed: Counter, in_buffer: int,
+                  started: float, simulated_us: int | None) -> None:
     elapsed = time.monotonic() - started
+    total_acked = sum(acked.values())
     log.info("queued=%d acked=%d failed=%d in_buffer=%d acked_per_s=%.0f simulated_delivery_at=%s",
-             sum(queued.values()), sum(acked.values()), sum(failed.values()), in_buffer,
-             sum(acked.values()) / max(elapsed, 1e-9), iso(simulated_us) if simulated_us else "-")
+             sum(queued.values()), total_acked, sum(failed.values()), in_buffer,
+             total_acked / max(elapsed, 1e-9), iso(simulated_us) if simulated_us else "-")
 
 
 def run(records, bootstrap: str, topic_prefix: str, *, live: bool, rate: float,
@@ -160,8 +172,9 @@ def run(records, bootstrap: str, topic_prefix: str, *, live: bool, rate: float,
 
 
 def _on_client_error(stop: threading.Event):
-    def on_error(err):
-        log.warning("kafka client error: %s", err)
-        if err.fatal():
+    """Producer error callback: log, and stop publishing on fatal errors."""
+    def on_error(error) -> None:
+        log.warning("kafka client error: %s", error)
+        if error.fatal():
             stop.set()
     return on_error

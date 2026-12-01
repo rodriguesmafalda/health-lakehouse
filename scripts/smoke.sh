@@ -10,9 +10,9 @@ sampler=$!
 trap 'kill $sampler 2>/dev/null || true' EXIT
 
 topics() {  # create/delete the per-run smoke topics (broker auto-create is off)
-  for t in "smoke-roundtrip-$run_id" "smoke-events-$run_id"; do
+  for topic in "smoke-roundtrip-$run_id" "smoke-events-$run_id"; do
     docker compose exec -T kafka /opt/kafka/bin/kafka-topics.sh --bootstrap-server localhost:9092 \
-      "--$1" --topic "$t" $([ "$1" = create ] && echo --partitions 3 --replication-factor 1) >/dev/null
+      "--$1" --topic "$topic" $([ "$1" = create ] && echo --partitions 3 --replication-factor 1) >/dev/null
   done
 }
 
@@ -28,8 +28,8 @@ topics delete
 kill $sampler 2>/dev/null || true
 echo
 echo "Peak memory per container (sampled every ~3s):"
-awk '$1 ~ /^health-lakehouse-/ { v=$2; n=v+0; if (v ~ /GiB/) n*=1024; else if (v ~ /KiB/) n/=1024;
+awk '$1 ~ /^health-lakehouse-/ { usage=$2; mib=usage+0; if (usage ~ /GiB/) mib*=1024; else if (usage ~ /KiB/) mib/=1024;
        name=$1; sub(/-[0-9]+$/, "", name); sub(/-run-[0-9a-f]+$/, "", name);
-       if (n > peak[name]) peak[name]=n }
-     END { for (c in peak) printf "  %-40s %7.0f MiB\n", c, peak[c] }' "$stats_file" | sort
+       if (mib > peak[name]) peak[name]=mib }
+     END { for (container in peak) printf "  %-40s %7.0f MiB\n", container, peak[container] }' "$stats_file" | sort
 rm -f "$stats_file"

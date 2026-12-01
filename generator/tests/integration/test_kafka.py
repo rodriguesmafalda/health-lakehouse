@@ -47,14 +47,15 @@ def admin():
 
 
 def create_topics(admin, prefix: str, config: dict | None = None) -> None:
-    topics = [NewTopic(prefix + m, num_partitions=3, replication_factor=1, config=config or {}) for m in METRICS]
+    topics = [NewTopic(prefix + metric, num_partitions=3, replication_factor=1, config=config or {})
+              for metric in METRICS]
     for future in admin.create_topics(topics, operation_timeout=30).values():
         future.result(timeout=30)
 
 
 def delete_topics(admin, prefix: str) -> None:
     existing = admin.list_topics(timeout=10).topics
-    names = [prefix + m for m in METRICS if prefix + m in existing]
+    names = [prefix + metric for metric in METRICS if prefix + metric in existing]
     if names:
         for future in admin.delete_topics(names, operation_timeout=30).values():
             future.result(timeout=30)
@@ -71,7 +72,7 @@ def consume(prefix: str, expected: int, timeout: float = TIMEOUT) -> list:
     """Read from the beginning until `expected` messages arrive (bounded), then drain briefly."""
     consumer = Consumer({"bootstrap.servers": BOOTSTRAP, "group.id": f"it-{uuid.uuid4().hex}",
                          "auto.offset.reset": "earliest", "enable.auto.commit": False})
-    consumer.subscribe([prefix + m for m in METRICS])
+    consumer.subscribe([prefix + metric for metric in METRICS])
     messages, deadline = [], time.monotonic() + timeout
     try:
         while time.monotonic() < deadline and len(messages) < expected:
@@ -113,8 +114,9 @@ def test_kafka_init_topics_retention_and_no_auto_create(admin):
         topic = metadata.topics.get(f"health.{metric}")
         assert topic is not None, f"health.{metric} not created by kafka-init"
         assert len(topic.partitions) == 3
-    resources = [ConfigResource("topic", f"health.{m}") for m in METRICS] + [ConfigResource("broker", "1")]
-    configs = {r.name: f.result(timeout=30) for r, f in admin.describe_configs(resources).items()}
+    resources = [ConfigResource("topic", f"health.{metric}") for metric in METRICS] + [ConfigResource("broker", "1")]
+    configs = {resource.name: future.result(timeout=30)
+               for resource, future in admin.describe_configs(resources).items()}
     for metric in METRICS:
         assert configs[f"health.{metric}"]["retention.ms"].value == "604800000"
         assert configs[f"health.{metric}"]["cleanup.policy"].value == "delete"
@@ -127,28 +129,30 @@ def test_message_contract_round_trip(published):
     records, summary, messages, before, after = published
     assert (summary["acked"], summary["failed"], summary["undelivered"]) == (len(records), 0, 0)
     assert len(messages) == len(records), "every record, duplicates included, is in Kafka once"
-    expected = Counter((m, e["user_id"], compact(e), iso(d)) for d, m, e in records)
+    expected = Counter((metric, event["user_id"], compact(event), iso(delivered_us))
+                       for delivered_us, metric, event in records)
     got = Counter((msg.topic().split(".", 1)[1], msg.key().decode(), msg.value().decode(),
                    header(msg, "simulated_delivery_at")) for msg in messages)
     assert got == expected
     for msg in messages:
         assert header(msg, "schema_version") == "1"
-        ts_type, ts_ms = msg.timestamp()
-        assert ts_type == TIMESTAMP_CREATE_TIME
-        assert before - 1 <= ts_ms / 1000 <= after + 1, "published_at is real producer time, not simulated"
+        timestamp_type, timestamp_ms = msg.timestamp()
+        assert timestamp_type == TIMESTAMP_CREATE_TIME
+        assert before - 1 <= timestamp_ms / 1000 <= after + 1, "published_at is real producer time, not simulated"
 
 
 def test_order_is_per_topic_partition_per_user(published):
     _, _, messages, _, _ = published
     partitions_per_key = defaultdict(set)
     sequences = defaultdict(list)
-    for msg in sorted(messages, key=lambda m: (m.topic(), m.partition(), m.offset())):
+    for msg in sorted(messages, key=lambda message: (message.topic(), message.partition(), message.offset())):
         key = msg.key().decode()
         partitions_per_key[(msg.topic(), key)].add(msg.partition())
         sequences[(msg.topic(), msg.partition(), key)].append(header(msg, "simulated_delivery_at"))
-    assert all(len(p) == 1 for p in partitions_per_key.values()), "a user maps to one partition per topic"
-    for seq in sequences.values():
-        assert seq == sorted(seq), "within a topic-partition, a user's messages keep delivery order"
+    assert all(len(partitions) == 1 for partitions in partitions_per_key.values()), \
+        "a user maps to one partition per topic"
+    for delivery_times in sequences.values():
+        assert delivery_times == sorted(delivery_times), "within a topic-partition, a user's messages keep delivery order"
     # No ordering is asserted across topics: Kafka does not provide it.
 
 
@@ -164,9 +168,10 @@ def test_republishing_preserves_identity_and_payload(admin, prefix):
     for msg in messages:
         by_id[json.loads(msg.value())["event_id"]].append(msg)
     for copies in by_id.values():
-        assert len({c.value() for c in copies}) == 1, "identical immutable payload"
-        assert len({header(c, "simulated_delivery_at") for c in copies}) <= 2  # app-level duplicate upload may differ
-    timestamps = sorted({m.timestamp()[1] for m in messages})
+        assert len({copy.value() for copy in copies}) == 1, "identical immutable payload"
+        # An app-level duplicate upload may carry a different delivery time.
+        assert len({header(copy, "simulated_delivery_at") for copy in copies}) <= 2
+    timestamps = sorted({msg.timestamp()[1] for msg in messages})
     assert timestamps[-1] > timestamps[0], "published_at differs between the two runs"
 
 

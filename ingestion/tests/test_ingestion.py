@@ -9,11 +9,9 @@ import signal
 import subprocess
 import threading
 import time
-from datetime import datetime, timedelta, timezone
+from datetime import UTC, datetime, timedelta
 
-UTC = timezone.utc  # Python 3.10 in the Spark image has no datetime.UTC
-
-from conftest import BOOTSTRAP, T0, config, event, message, produce, run_ingest
+from conftest import BOOTSTRAP, T0, event, message, produce, run_ingest
 
 import ingest
 
@@ -21,20 +19,21 @@ SUBPROCESS_TIMEOUT = 240
 
 
 def rows(spark, lake, metric="heart_rate"):
-    return spark.table(f"{lake.ns}.{metric}").orderBy("event_id").collect()
+    return spark.table(f"{lake.namespace}.{metric}").orderBy("event_id").collect()
 
 
-def total(metrics, key):
-    return sum(m.get(key, 0) for m in metrics)
+def total(batch_metrics, key):
+    """Sum one counter over the batch metrics of a run."""
+    return sum(batch.get(key, 0) for batch in batch_metrics)
 
 
 def test_valid_events_for_all_metrics_with_metadata(spark, lake):
-    sim = "2026-10-20T09:00:00.000000Z"
+    delivered_at = "2026-10-20T09:00:00.000000Z"
     for metric in ingest.METRICS:
-        produce(spark, lake.prefix + metric, [message(event(metric), sim=sim)])
+        produce(spark, lake.prefix + metric, [message(event(metric), delivered_at=delivered_at)])
     before = datetime.now(UTC)
-    code, metrics = run_ingest(spark, lake, metrics=ingest.METRICS)
-    assert code == 0
+    exit_code, metrics = run_ingest(spark, lake, metrics=ingest.METRICS)
+    assert exit_code == 0
     for metric in ingest.METRICS:
         [row] = rows(spark, lake, metric)
         assert row.event_id == event(metric)["event_id"]
@@ -52,20 +51,21 @@ def test_invalid_records_are_dropped_and_counted_by_reason(spark, lake):
         message(good, key="someone-else"),
         message(good, headers=[("schema_version", "9"), ("simulated_delivery_at", "2026-10-20T09:00:00Z")]),
     ])
-    code, metrics = run_ingest(spark, lake)
-    assert code == 0 and len(rows(spark, lake)) == 1
+    exit_code, metrics = run_ingest(spark, lake)
+    assert exit_code == 0 and len(rows(spark, lake)) == 1
     rejected = {}
-    for m in metrics:
-        for reason, n in m["rejected"].items():
-            rejected[reason] = rejected.get(reason, 0) + n
+    for batch in metrics:
+        for reason, count in batch["rejected"].items():
+            rejected[reason] = rejected.get(reason, 0) + count
     assert rejected == {"malformed_json": 1, "invalid_value": 1, "key_mismatch": 1, "unsupported_schema_version": 1}
 
 
 def test_duplicates_within_and_across_batches(spark, lake):
-    e1, e2, e3 = (event("heart_rate", start=T0 + timedelta(minutes=i)) for i in range(3))
-    produce(spark, lake.prefix + "heart_rate", [message(e1), message(e1), message(e2)])
+    first_event, second_event, third_event = (
+        event("heart_rate", start=T0 + timedelta(minutes=minute)) for minute in range(3))
+    produce(spark, lake.prefix + "heart_rate", [message(first_event), message(first_event), message(second_event)])
     _, first = run_ingest(spark, lake)
-    produce(spark, lake.prefix + "heart_rate", [message(e1), message(e3)])
+    produce(spark, lake.prefix + "heart_rate", [message(first_event), message(third_event)])
     _, second = run_ingest(spark, lake)
     assert (total(first, "in_batch_duplicates"), total(first, "inserted")) == (1, 2)
     assert (total(second, "already_stored"), total(second, "stored_conflicts"), total(second, "inserted")) == (1, 0, 1)
@@ -73,10 +73,10 @@ def test_duplicates_within_and_across_batches(spark, lake):
 
 
 def test_conflicting_payloads_first_write_wins(spark, lake):
-    e = event("heart_rate", bpm=70)
-    produce(spark, lake.prefix + "heart_rate", [message(e), message(dict(e, bpm=99))])
+    original = event("heart_rate", bpm=70)
+    produce(spark, lake.prefix + "heart_rate", [message(original), message(dict(original, bpm=99))])
     _, first = run_ingest(spark, lake)
-    produce(spark, lake.prefix + "heart_rate", [message(dict(e, bpm=55))])
+    produce(spark, lake.prefix + "heart_rate", [message(dict(original, bpm=55))])
     _, second = run_ingest(spark, lake)
     assert total(first, "in_batch_conflicts") == 1
     assert total(second, "stored_conflicts") == 1 and total(second, "inserted") == 0
@@ -88,22 +88,22 @@ def test_late_and_out_of_order_events_are_accepted(spark, lake):
     recent = event("heart_rate", start=T0)
     old = event("heart_rate", start=T0 - timedelta(days=30))
     produce(spark, lake.prefix + "heart_rate", [message(recent), message(old)])
-    code, metrics = run_ingest(spark, lake)
-    assert code == 0 and len(rows(spark, lake)) == 2
-    assert spark.table(f"{lake.ns}.heart_rate.partitions").count() == 2
+    exit_code, metrics = run_ingest(spark, lake)
+    assert exit_code == 0 and len(rows(spark, lake)) == 2
+    assert spark.table(f"{lake.namespace}.heart_rate.partitions").count() == 2
     assert total(metrics, "days") == 2
 
 
 def test_restart_resumes_and_fresh_replay_keeps_first_write_metadata(spark, lake):
-    e = event("heart_rate")
-    produce(spark, lake.prefix + "heart_rate", [message(e, sim="2026-10-20T09:00:00.000000Z")])
+    reading = event("heart_rate")
+    produce(spark, lake.prefix + "heart_rate", [message(reading, delivered_at="2026-10-20T09:00:00.000000Z")])
     run_ingest(spark, lake, checkpoint="a")
     [stored] = rows(spark, lake)
 
     _, idle = run_ingest(spark, lake, checkpoint="a")  # same checkpoint, nothing new
     assert idle == []
 
-    produce(spark, lake.prefix + "heart_rate", [message(e, sim="2026-10-20T10:00:00.000000Z")])
+    produce(spark, lake.prefix + "heart_rate", [message(reading, delivered_at="2026-10-20T10:00:00.000000Z")])
     _, resumed = run_ingest(spark, lake, checkpoint="a")  # only the new offset
     assert (total(resumed, "kafka_rows"), total(resumed, "already_stored"), total(resumed, "inserted")) == (1, 1, 0)
 
@@ -117,37 +117,40 @@ def test_restart_resumes_and_fresh_replay_keeps_first_write_metadata(spark, lake
 def test_replay_after_iceberg_commit_but_before_checkpoint_commit(spark, lake):
     """Controlled simulation: delete the last Spark commit-log entry, so the batch whose MERGE
     already committed looks unfinished. Spark replays it from the logged offsets."""
-    produce(spark, lake.prefix + "heart_rate", [message(event("heart_rate", start=T0 + timedelta(minutes=i))) for i in range(3)])
+    readings = [event("heart_rate", start=T0 + timedelta(minutes=minute)) for minute in range(3)]
+    produce(spark, lake.prefix + "heart_rate", [message(reading) for reading in readings])
     _, first = run_ingest(spark, lake, checkpoint="a")
     assert total(first, "inserted") == 3
     commits = f"{lake.checkpoints}/a/heart_rate/commits"
-    last = max(int(os.path.basename(p)) for p in glob.glob(f"{commits}/[0-9]*"))
+    last = max(int(os.path.basename(path)) for path in glob.glob(f"{commits}/[0-9]*"))
     for path in (f"{commits}/{last}", f"{commits}/.{last}.crc"):
         if os.path.exists(path):
             os.remove(path)
     _, replay = run_ingest(spark, lake, checkpoint="a")
-    assert [m["batch_id"] for m in replay] == [last], "the same batch id is re-executed"
+    assert [batch["batch_id"] for batch in replay] == [last], "the same batch id is re-executed"
     assert (total(replay, "kafka_rows"), total(replay, "already_stored"), total(replay, "inserted")) == (3, 3, 0)
     assert len(rows(spark, lake)) == 3
 
 
 def test_merge_conditions_pruning(spark, lake):
     """Compare scan metrics of the three MERGE conditions for a batch touching one of 5 days."""
-    events = [event("heart_rate", user=f"user-{u:04d}", start=T0 + timedelta(days=d, minutes=u))
-              for d in range(5) for u in range(20)]
-    for d in range(5):  # one commit per day -> files in 5 partitions
-        produce(spark, lake.prefix + "heart_rate", [message(e) for e in events[d * 20:(d + 1) * 20]])
+    events_per_day = 20
+    for day_offset in range(5):  # one commit per day -> files in 5 partitions
+        day_events = [event("heart_rate", user=f"user-{user_number:04d}",
+                            start=T0 + timedelta(days=day_offset, minutes=user_number))
+                      for user_number in range(events_per_day)]
+        produce(spark, lake.prefix + "heart_rate", [message(day_event) for day_event in day_events])
         run_ingest(spark, lake)
-    table = f"{lake.ns}.heart_rate"
+    table = f"{lake.namespace}.heart_rate"
     replay = spark.table(table).where(f"event_time >= TIMESTAMP '{(T0 + timedelta(days=4)).date()} 00:00:00'")
     replay.cache().count()
     replay.createOrReplaceTempView("replay_batch")
     days = [(T0 + timedelta(days=4)).date()]
     results = {}
     for condition in ("id", "id_time", "id_time_days"):
-        t = time.monotonic()
+        merge_started = time.monotonic()
         merge = spark.sql(ingest.merge_sql(table, "replay_batch", "heart_rate", days, condition))
-        results[condition] = dict(ingest.scan_metrics(merge), seconds=round(time.monotonic() - t, 2))
+        results[condition] = dict(ingest.scan_metrics(merge), seconds=round(time.monotonic() - merge_started, 2))
     print("\nMERGE pruning:", results)
     # Without a literal day predicate the anti-join reads every file (no runtime filtering for
     # the append plan). With it, only the touched day's files (one fifth of the table).
@@ -158,12 +161,12 @@ def test_merge_conditions_pruning(spark, lake):
 
 
 def test_existing_tables_get_missing_metadata_columns(spark, lake):
-    table = f"{lake.ns}.steps"
+    table = f"{lake.namespace}.steps"
     spark.sql(f"DROP TABLE {table} PURGE")
     spark.sql(f"CREATE TABLE {table} (event_id STRING, user_id STRING, interval_start TIMESTAMP, "
               f"interval_end TIMESTAMP, utc_offset_minutes SMALLINT, step_count INT, ingested_at TIMESTAMP) USING iceberg")
     spark.sql(f"INSERT INTO {table} VALUES ('x', 'u', TIMESTAMP '2026-10-20 08:00:00', TIMESTAMP '2026-10-20 08:05:00', 0, 1, NULL)")
-    ingest.ensure_tables(spark, lake.ns)
+    ingest.ensure_tables(spark, lake.namespace)
     columns = spark.table(table).columns
     assert {"simulated_delivery_at", "published_at", "ingested_at"} <= set(columns)
     assert spark.table(table).where("simulated_delivery_at IS NULL").count() == 1
@@ -172,21 +175,21 @@ def test_existing_tables_get_missing_metadata_columns(spark, lake):
 def test_failure_in_one_query_stops_all_and_returns_nonzero(spark, lake):
     for metric in ingest.METRICS:
         produce(spark, lake.prefix + metric, [message(event(metric))])
-    spark.sql(f"DROP TABLE {lake.ns}.steps PURGE")  # the steps MERGE will fail
-    code, _ = run_ingest(spark, lake, metrics=ingest.METRICS)
-    assert code == 1
-    assert not any(q.isActive for q in spark.streams.active)
+    spark.sql(f"DROP TABLE {lake.namespace}.steps PURGE")  # the steps MERGE will fail
+    exit_code, _ = run_ingest(spark, lake, metrics=ingest.METRICS)
+    assert exit_code == 1
+    assert not any(query.isActive for query in spark.streams.active)
 
 
 def start_process(env: dict):
-    """Run ingestion like the container does: `python3 ingest.py` (Python launches the JVM).
+    """Run ingestion like the container does: `python ingest.py` (Python launches the JVM).
     Python and JVM output are merged into stdout."""
-    return subprocess.Popen(["python3", "/opt/app/ingestion/ingest.py"], env={**os.environ, **env},
+    return subprocess.Popen(["python", "/opt/app/ingestion/ingest.py"], env={**os.environ, **env},
                             stdout=subprocess.PIPE, stderr=subprocess.STDOUT, text=True)
 
 
 def env_for(lake, **extra):
-    return {"KAFKA_BOOTSTRAP": BOOTSTRAP, "INGEST_TOPIC_PREFIX": lake.prefix, "INGEST_NAMESPACE": lake.ns,
+    return {"KAFKA_BOOTSTRAP": BOOTSTRAP, "INGEST_TOPIC_PREFIX": lake.prefix, "INGEST_NAMESPACE": lake.namespace,
             "INGEST_CHECKPOINT_ROOT": f"{lake.checkpoints}/proc", "INGEST_TRIGGER": "availableNow", **extra}
 
 
@@ -210,12 +213,12 @@ def test_sigterm_stops_all_queries_within_grace_period(spark, lake):
     proc = start_process(env_for(lake, INGEST_TRIGGER="2 seconds"))
     lines, seen_batch = [], threading.Event()
 
-    def read():
+    def read_output():
         for line in proc.stdout:
             lines.append(line)
             if " batch metric=" in line:
                 seen_batch.set()
-    reader = threading.Thread(target=read, daemon=True)
+    reader = threading.Thread(target=read_output, daemon=True)
     reader.start()
     assert seen_batch.wait(SUBPROCESS_TIMEOUT), "".join(lines[-50:])
     time.sleep(3)  # let further triggers run so a batch may be in flight
@@ -228,4 +231,4 @@ def test_sigterm_stops_all_queries_within_grace_period(spark, lake):
     print("\nshutdown:", round(elapsed, 1), "s |", stopped.strip())
     assert proc.returncode == 0, "".join(lines[-50:])
     assert elapsed < 75, "fits the Compose stop_grace_period"
-    assert spark.table(f"{lake.ns}.heart_rate").count() == 1
+    assert spark.table(f"{lake.namespace}.heart_rate").count() == 1

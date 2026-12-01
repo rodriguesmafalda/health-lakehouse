@@ -11,7 +11,7 @@ and duplicates, depend only on (seed, user, day).
 import bisect
 import math
 import uuid
-from datetime import UTC, datetime, timedelta
+from datetime import UTC, date, datetime, timedelta
 from zoneinfo import ZoneInfo
 
 from physiology import Unit, build_unit, local_instant
@@ -28,130 +28,147 @@ DUPLICATE_PROB = 0.005       # an upload batch is sent again at the next sync
 _EPOCH = datetime(1970, 1, 1, tzinfo=UTC)
 
 
-def iso(us: int) -> str:
+def iso(epoch_us: int) -> str:
     """ISO-8601 UTC with microseconds, from integer epoch microseconds."""
-    return (_EPOCH + timedelta(microseconds=us)).strftime("%Y-%m-%dT%H:%M:%S.%fZ")
+    return (_EPOCH + timedelta(microseconds=epoch_us)).strftime("%Y-%m-%dT%H:%M:%S.%fZ")
 
 
 def event_id(metric: str, user_id: str, start_iso: str) -> str:
+    """Deterministic id, so a re-sent or regenerated event keeps the same identity."""
     return str(uuid.uuid5(NAMESPACE, f"{metric}|{user_id}|{start_iso}"))
 
 
-def offset_minutes(ts: int, tz: ZoneInfo) -> int:
-    return int(datetime.fromtimestamp(ts, tz).utcoffset().total_seconds() // 60)
+def offset_minutes(epoch_s: int, tz: ZoneInfo) -> int:
+    """Local UTC offset, in minutes, at the given instant."""
+    return int(datetime.fromtimestamp(epoch_s, tz).utcoffset().total_seconds() // 60)
 
 
-def device_schedule(p: UserProfile, seed: int, unit: Unit) -> tuple[list[bool], list[tuple[int, int]], list[int]]:
+def device_schedule(profile: UserProfile, seed: int, unit: Unit) -> tuple[list[bool], list[tuple[int, int]], list[int]]:
     """(worn per minute, connectivity outages, upload times) for one unit."""
-    rng = rng_for(seed, p.user_id, unit.day, "device")
-    tz = ZoneInfo(p.timezone)
-    minutes = len(unit.context)
-    worn = [True] * minutes
+    rng = rng_for(seed, profile.user_id, unit.day, "device")
+    tz = ZoneInfo(profile.timezone)
+    minute_count = len(unit.context)
+    worn = [True] * minute_count
 
     def take_off(begin: int, end: int) -> None:
-        for i in range(max(0, (begin - unit.start) // 60), min(minutes, (end - unit.start) // 60)):
-            worn[i] = False
+        first_minute = max(0, (begin - unit.start) // 60)
+        end_minute = min(minute_count, (end - unit.start) // 60)
+        for minute in range(first_minute, end_minute):
+            worn[minute] = False
 
-    charge = local_instant(unit.day, p.charge_hour + rng.gauss(0, 0.3), tz)
-    take_off(charge, charge + 60 * rng.randint(30, 90))
-    if rng.random() >= p.night_wear_prob:
+    charge_start = local_instant(unit.day, profile.charge_hour + rng.gauss(0, 0.3), tz)
+    take_off(charge_start, charge_start + 60 * rng.randint(30, 90))
+    if rng.random() >= profile.night_wear_prob:
         take_off(unit.bed, unit.end)
 
     outages = []
     for _ in range(3):
-        if rng.random() < p.outages_per_day / 3:
-            begin = unit.start + 60 * rng.randrange(minutes)
-            length = min(12 * 3600, max(1800, rng.lognormvariate(math.log(7200), 0.8)))
-            outages.append((begin, min(unit.end, begin + round(length))))
+        if rng.random() < profile.outages_per_day / 3:
+            begin = unit.start + 60 * rng.randrange(minute_count)
+            length_s = min(12 * 3600, max(1800, rng.lognormvariate(math.log(7200), 0.8)))
+            outages.append((begin, min(unit.end, begin + round(length_s))))
     outages.sort()
 
     # Upload attempts every 5-15 min while online, and immediately on reconnecting.
     # Extends one hour past the unit so end-of-unit data (e.g. the night's sleep) gets uploaded.
-    syncs, t = [], unit.start
-    while t < unit.end + 3600:
-        t += rng.randint(*SYNC_GAP_S)
-        for begin, end in outages:
-            if begin <= t < end:
-                t = end
-        syncs.append(t)
+    syncs = []
+    sync_time = unit.start
+    while sync_time < unit.end + 3600:
+        sync_time += rng.randint(*SYNC_GAP_S)
+        for outage_start, outage_end in outages:
+            if outage_start <= sync_time < outage_end:
+                sync_time = outage_end
+        syncs.append(sync_time)
     return worn, outages, syncs
 
 
-def generate_unit(p: UserProfile, seed: int, day) -> tuple[list[tuple[int, str, dict]], int]:
+def generate_unit(profile: UserProfile, seed: int, day: date) -> tuple[list[tuple[int, str, dict]], int]:
     """All delivered records (delivered_us, metric, event) for one unit, plus the unit end."""
-    unit = build_unit(p, seed, day)
-    worn, _, syncs = device_schedule(p, seed, unit)
-    rng = rng_for(seed, p.user_id, day, "sampling")
-    tz = ZoneInfo(p.timezone)
+    unit = build_unit(profile, seed, day)
+    worn, _, syncs = device_schedule(profile, seed, unit)
+    rng = rng_for(seed, profile.user_id, day, "sampling")
+    tz = ZoneInfo(profile.timezone)
+    user_id = profile.user_id
     events: list[tuple[int, str, dict]] = []  # (ready_s, metric, event)
 
     # Heart rate: irregular readings, denser during workouts.
-    t_ms, end_ms = unit.start * 1000, unit.end * 1000
-    while t_ms < end_ms:
-        i = (t_ms // 1000 - unit.start) // 60
+    reading_ms, end_ms = unit.start * 1000, unit.end * 1000
+    while reading_ms < end_ms:
+        reading_s = reading_ms // 1000
+        minute = (reading_s - unit.start) // 60
         dropped = rng.random() < HR_DROP_PROB
-        if worn[i] and not dropped:
-            ts = iso(t_ms * 1000)
-            events.append((-(-t_ms // 1000), "heart_rate", {
-                "event_id": event_id("heart_rate", p.user_id, ts),
-                "user_id": p.user_id,
-                "event_time": ts,
-                "utc_offset_minutes": offset_minutes(t_ms // 1000, tz),
-                "bpm": min(220, max(35, round(unit.hr[i] + rng.gauss(0, 1.5)))),
-                "activity_context": unit.context[i],
+        if worn[minute] and not dropped:
+            event_time = iso(reading_ms * 1000)
+            ready_s = -(-reading_ms // 1000)  # ceiling: complete at the next whole second
+            events.append((ready_s, "heart_rate", {
+                "event_id": event_id("heart_rate", user_id, event_time),
+                "user_id": user_id,
+                "event_time": event_time,
+                "utc_offset_minutes": offset_minutes(reading_s, tz),
+                "bpm": min(220, max(35, round(unit.hr[minute] + rng.gauss(0, 1.5)))),
+                "activity_context": unit.context[minute],
             }))
-        t_ms += round(HR_INTERVAL_S[unit.context[i]] * 1000 * rng.uniform(0.5, 1.5))
+        mean_gap_ms = HR_INTERVAL_S[unit.context[minute]] * 1000
+        reading_ms += round(mean_gap_ms * rng.uniform(0.5, 1.5))
 
     # Steps: contiguous 1-10 min intervals while worn, including zeros. An interval ends early
     # when the activity changes, the watch comes off, or at local midnight.
     midnight = local_instant(day + timedelta(days=1), 0, tz)
-    i, minutes = 0, len(unit.context)
-    while i < minutes:
-        if not worn[i]:
-            i += 1
+    minute_count = len(unit.context)
+    first_minute = 0
+    while first_minute < minute_count:
+        if not worn[first_minute]:
+            first_minute += 1
             continue
-        length, j = rng.randint(1, STEP_INTERVAL_MAX_MIN), i + 1
-        while (j < minutes and j - i < length and worn[j]
-               and unit.context[j] == unit.context[i] and unit.start + 60 * j != midnight):
-            j += 1
-        start, end = unit.start + 60 * i, unit.start + 60 * j
-        start_iso = iso(start * 1_000_000)
-        events.append((end, "steps", {
-            "event_id": event_id("steps", p.user_id, start_iso),
-            "user_id": p.user_id,
+        target_length = rng.randint(1, STEP_INTERVAL_MAX_MIN)
+        end_minute = first_minute + 1
+        while (end_minute < minute_count
+               and end_minute - first_minute < target_length
+               and worn[end_minute]
+               and unit.context[end_minute] == unit.context[first_minute]
+               and unit.start + 60 * end_minute != midnight):
+            end_minute += 1
+        interval_start = unit.start + 60 * first_minute
+        interval_end = unit.start + 60 * end_minute
+        start_iso = iso(interval_start * 1_000_000)
+        events.append((interval_end, "steps", {
+            "event_id": event_id("steps", user_id, start_iso),
+            "user_id": user_id,
             "interval_start": start_iso,
-            "interval_end": iso(end * 1_000_000),
-            "utc_offset_minutes": offset_minutes(start, tz),
-            "step_count": sum(unit.cadence[i:j]),
+            "interval_end": iso(interval_end * 1_000_000),
+            "utc_offset_minutes": offset_minutes(interval_start, tz),
+            "step_count": sum(unit.cadence[first_minute:end_minute]),
         }))
-        i = j
+        first_minute = end_minute
 
     # Sleep stages: only for nights worn throughout, uploaded after waking.
     asleep_from = (unit.bed - unit.start) // 60
     if all(worn[asleep_from:]):
-        session_id = event_id("sleep_session", p.user_id, iso(unit.bed * 1_000_000))
-        for seg_start, seg_end, stage in unit.sleep_segments:
-            start_iso = iso(seg_start * 1_000_000)
+        session_id = event_id("sleep_session", user_id, iso(unit.bed * 1_000_000))
+        for segment_start, segment_end, stage in unit.sleep_segments:
+            start_iso = iso(segment_start * 1_000_000)
             events.append((unit.end, "sleep_stages", {
-                "event_id": event_id("sleep_stages", p.user_id, start_iso),
-                "user_id": p.user_id,
+                "event_id": event_id("sleep_stages", user_id, start_iso),
+                "user_id": user_id,
                 "session_id": session_id,
                 "stage_start": start_iso,
-                "stage_end": iso(seg_end * 1_000_000),
-                "utc_offset_minutes": offset_minutes(seg_start, tz),
+                "stage_end": iso(segment_end * 1_000_000),
+                "utc_offset_minutes": offset_minutes(segment_start, tz),
                 "stage": stage,
             }))
 
     # Delivery: each event goes up with the first upload at or after it is complete.
     # Occasionally a whole upload batch is sent again at the next upload (same events).
     batches: dict[int, list[tuple[str, dict]]] = {}
-    for ready, metric, event in events:
-        batches.setdefault(bisect.bisect_left(syncs, ready), []).append((metric, event))
+    for ready_s, metric, event in events:
+        sync_index = bisect.bisect_left(syncs, ready_s)
+        batches.setdefault(sync_index, []).append((metric, event))
     records = []
-    for k in sorted(batches):
-        for metric, event in batches[k]:
-            records.append((syncs[k] * 1_000_000, metric, event))
-        if k + 1 < len(syncs) and rng.random() < DUPLICATE_PROB:
-            for metric, event in batches[k]:
-                records.append((syncs[k + 1] * 1_000_000, metric, event))
+    for sync_index in sorted(batches):
+        for metric, event in batches[sync_index]:
+            records.append((syncs[sync_index] * 1_000_000, metric, event))
+        has_next_sync = sync_index + 1 < len(syncs)
+        if has_next_sync and rng.random() < DUPLICATE_PROB:
+            for metric, event in batches[sync_index]:
+                records.append((syncs[sync_index + 1] * 1_000_000, metric, event))
     return records, unit.end

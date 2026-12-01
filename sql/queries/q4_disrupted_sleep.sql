@@ -1,7 +1,7 @@
 -- Q4: users with the most disrupted sleep between two nights.
 -- Params: :from, :to (night dates, inclusive), :min_nights (users with fewer recorded nights are not ranked).
 -- Disruption = average awakenings per night, then average wake after sleep onset (WASO).
-WITH nights AS (
+WITH user_nights AS (
   SELECT user_id,
          count(*)              AS nights,
          avg(awakenings)       AS avg_awakenings,
@@ -18,6 +18,6 @@ SELECT rank() OVER (ORDER BY avg_awakenings DESC, avg_waso_min DESC) AS disrupti
        round(avg_waso_min, 1)        AS avg_waso_min,
        round(avg_total_sleep_min, 1) AS avg_total_sleep_min,
        round(avg_efficiency, 3)      AS avg_efficiency
-FROM nights
+FROM user_nights
 WHERE nights >= :min_nights
 ORDER BY disruption_rank, user_id

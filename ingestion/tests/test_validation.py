@@ -11,8 +11,8 @@ import ingest
 
 
 def reasons(spark, metric, messages):
-    df = ingest.parse_and_validate(kafka_frame(spark, messages), metric)
-    return [r._reason for r in df.orderBy("offset").collect()]
+    validated = ingest.parse_and_validate(kafka_frame(spark, messages), metric)
+    return [row._reason for row in validated.orderBy("offset").collect()]
 
 
 @pytest.mark.parametrize("metric", ingest.METRICS)
@@ -30,12 +30,12 @@ def test_sql_uuid5_matches_python_and_generator(spark):
 
 
 def test_equivalent_timestamp_representations_have_one_identity(spark):
-    e = event("heart_rate")  # event_id computed from the canonical form 2026-10-20T08:00:00.000000Z
+    canonical = event("heart_rate")  # event_id computed from the canonical form 2026-10-20T08:00:00.000000Z
     variants = ["2026-10-20T08:00:00Z", "2026-10-20T08:00:00.000Z", "2026-10-20T09:00:00.000000+01:00",
                 "2026-10-20T03:00:00-05:00"]
-    msgs = [message(e)] + [message(dict(e, event_time=v)) for v in variants]
-    assert reasons(spark, "heart_rate", msgs) == [None] * 5
-    valid = ingest.parse_and_validate(kafka_frame(spark, msgs), "heart_rate")
+    messages = [message(canonical)] + [message(dict(canonical, event_time=variant)) for variant in variants]
+    assert reasons(spark, "heart_rate", messages) == [None] * 5
+    valid = ingest.parse_and_validate(kafka_frame(spark, messages), "heart_rate")
     first = ingest.first_copies(valid, "heart_rate", T0).collect()
     assert len(first) == 1 and first[0].event_time.replace(tzinfo=None) == T0.replace(tzinfo=None)
 
@@ -48,37 +48,39 @@ def test_equivalent_timestamp_representations_have_one_identity(spark):
     "2026-10-20T08:00:00.0000001Z",      # more than microsecond precision
 ])
 def test_invalid_timestamp_representations(spark, value):
-    e = event("heart_rate", event_time=value)
-    assert reasons(spark, "heart_rate", [message(e)]) == ["invalid_timestamp"]
+    invalid = event("heart_rate", event_time=value)
+    assert reasons(spark, "heart_rate", [message(invalid)]) == ["invalid_timestamp"]
 
 
 def test_structural_and_metadata_rejections(spark):
-    e = event("heart_rate")
-    sim = "2026-10-20T09:00:00.000000Z"
+    baseline = event("heart_rate")  # valid; every case breaks it in one way
+    delivered_at = "2026-10-20T09:00:00.000000Z"
     cases = [
-        (message(e, value="{not json"), "malformed_json"),
-        (message(e, value=None), "malformed_json"),
-        (message(e, key=None), "missing_key"),
-        (message(e, key=""), "missing_key"),
-        (message(e, headers=[("schema_version", "1"), ("schema_version", "1"), ("simulated_delivery_at", sim)]), "ambiguous_header"),
-        (message(e, headers=[("schema_version", "1"), ("simulated_delivery_at", sim), ("simulated_delivery_at", sim)]), "ambiguous_header"),
-        (message(e, headers=[("schema_version", "2"), ("simulated_delivery_at", sim)]), "unsupported_schema_version"),
-        (message(e, headers=[("simulated_delivery_at", sim)]), "unsupported_schema_version"),
-        (message(e, headers=[("schema_version", None), ("simulated_delivery_at", sim)]), "unsupported_schema_version"),
-        (message(e, headers=None), "unsupported_schema_version"),
-        (message(e, headers=[("schema_version", "1")]), "invalid_metadata"),
-        (message(e, headers=[("schema_version", "1"), ("simulated_delivery_at", "noon")]), "invalid_metadata"),
-        (message(e, value=json.dumps({k: v for k, v in e.items() if k != "bpm"})), "missing_field"),
-        (message(e, value=json.dumps(dict(e, bpm="seventy"))), "missing_field"),
-        (message(e, value="[1, 2]"), "missing_field"),
-        (message(e, key="user-9999"), "key_mismatch"),
-        (message(dict(e, event_id="not-a-uuid")), "invalid_event_id"),
-        (message(dict(e, event_id=event("heart_rate", user="user-0002")["event_id"])), "identity_mismatch"),
-        (message(dict(e, event_id=event("steps")["event_id"])), "identity_mismatch"),
-        (message(dict(e, utc_offset_minutes=61)), "invalid_offset"),
-        (message(dict(e, utc_offset_minutes=900)), "invalid_offset"),
+        (message(baseline, value="{not json"), "malformed_json"),
+        (message(baseline, value=None), "malformed_json"),
+        (message(baseline, key=None), "missing_key"),
+        (message(baseline, key=""), "missing_key"),
+        (message(baseline, headers=[("schema_version", "1"), ("schema_version", "1"), ("simulated_delivery_at", delivered_at)]), "ambiguous_header"),
+        (message(baseline, headers=[("schema_version", "1"), ("simulated_delivery_at", delivered_at), ("simulated_delivery_at", delivered_at)]), "ambiguous_header"),
+        (message(baseline, headers=[("schema_version", "2"), ("simulated_delivery_at", delivered_at)]), "unsupported_schema_version"),
+        (message(baseline, headers=[("simulated_delivery_at", delivered_at)]), "unsupported_schema_version"),
+        (message(baseline, headers=[("schema_version", None), ("simulated_delivery_at", delivered_at)]), "unsupported_schema_version"),
+        (message(baseline, headers=None), "unsupported_schema_version"),
+        (message(baseline, headers=[("schema_version", "1")]), "invalid_metadata"),
+        (message(baseline, headers=[("schema_version", "1"), ("simulated_delivery_at", "noon")]), "invalid_metadata"),
+        (message(baseline, value=json.dumps({name: value for name, value in baseline.items() if name != "bpm"})), "missing_field"),
+        (message(baseline, value=json.dumps(dict(baseline, bpm="seventy"))), "missing_field"),
+        (message(baseline, value="[1, 2]"), "missing_field"),
+        (message(baseline, key="user-9999"), "key_mismatch"),
+        (message(dict(baseline, event_id="not-a-uuid")), "invalid_event_id"),
+        (message(dict(baseline, event_id=event("heart_rate", user="user-0002")["event_id"])), "identity_mismatch"),
+        (message(dict(baseline, event_id=event("steps")["event_id"])), "identity_mismatch"),
+        (message(dict(baseline, utc_offset_minutes=61)), "invalid_offset"),
+        (message(dict(baseline, utc_offset_minutes=900)), "invalid_offset"),
     ]
-    assert reasons(spark, "heart_rate", [m for m, _ in cases]) == [r for _, r in cases]
+    messages = [case_message for case_message, _ in cases]
+    expected_reasons = [reason for _, reason in cases]
+    assert reasons(spark, "heart_rate", messages) == expected_reasons
 
 
 def test_value_rules(spark):
@@ -98,17 +100,17 @@ def test_value_rules(spark):
         ("sleep_stages", event("sleep_stages", stage="deep"), "invalid_value"),
         ("sleep_stages", event("sleep_stages", session_id="x"), "invalid_value"),
     ]
-    for metric, e, expected in cases:
-        assert reasons(spark, metric, [message(e)]) == [expected], (metric, e)
+    for metric, case_event, expected in cases:
+        assert reasons(spark, metric, [message(case_event)]) == [expected], (metric, case_event)
 
 
 def test_first_copy_wins_by_partition_then_offset(spark):
     first = event("heart_rate", bpm=70)
     conflicting = dict(first, bpm=99)
-    msgs = [message(conflicting, sim="2026-10-20T09:05:00.000000Z") | {"partition": 1},
-            message(first, sim="2026-10-20T09:01:00.000000Z") | {"partition": 0},
-            message(first, sim="2026-10-20T09:02:00.000000Z") | {"partition": 0}]
-    valid = ingest.parse_and_validate(kafka_frame(spark, msgs), "heart_rate").where("_reason IS NULL")
+    messages = [message(conflicting, delivered_at="2026-10-20T09:05:00.000000Z") | {"partition": 1},
+                message(first, delivered_at="2026-10-20T09:01:00.000000Z") | {"partition": 0},
+                message(first, delivered_at="2026-10-20T09:02:00.000000Z") | {"partition": 0}]
+    valid = ingest.parse_and_validate(kafka_frame(spark, messages), "heart_rate").where("_reason IS NULL")
     rows = ingest.first_copies(valid, "heart_rate", T0).collect()
     assert len(rows) == 1
     assert rows[0].bpm == 70  # partition 0 offset 1 beats partition 1 offset 0
@@ -116,7 +118,7 @@ def test_first_copy_wins_by_partition_then_offset(spark):
 
 
 def test_day_predicate_is_bounded():
-    days = [T0.date() + timedelta(days=i) for i in range(40)]
+    days = [T0.date() + timedelta(days=offset) for offset in range(40)]
     assert ingest.day_predicate("t.ts", days[:3]).count(" OR ") == 2
     fallback = ingest.day_predicate("t.ts", days)
     assert " OR " not in fallback and "2026-10-20" in fallback and "2026-11-29" in fallback
