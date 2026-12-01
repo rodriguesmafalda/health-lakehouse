@@ -46,6 +46,9 @@ fingerprint() { "${SPARK_SCRIPT[@]}" /opt/app/scripts/experiments/table_fingerpr
 reconcile() { "${SPARK_SCRIPT[@]}" /opt/app/scripts/reconcile.py --topic-prefix $TOPIC_PREFIX --namespace $NAMESPACE "$@" 2>/dev/null \
               | grep -E "^(heart_rate|steps|sleep_stages):|RECONCILED|MISMATCH" | tee -a "$RESULTS/run.log"; }
 
+# Start from an empty results directory: files from an earlier run (possibly owned by
+# another user, e.g. a CI checkout) must never be read back as this run's results.
+rm -f "$RESULTS"/*.json "$RESULTS"/*.log
 : > "$RESULTS/run.log"
 log "setup: topics ${TOPIC_PREFIX}* and the small backfill (10 users x 7 days, seed 42, end 2026-10-26)"
 for metric in heart_rate steps sleep_stages; do

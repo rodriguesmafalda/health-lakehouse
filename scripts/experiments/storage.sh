@@ -21,6 +21,9 @@ log() { echo "== $(date -u +%H:%M:%S) $*" | tee -a "$RESULTS/run.log"; }
 storage() { "${SPARK_SCRIPT[@]}" /opt/app/scripts/experiments/storage.py "$@" 2>/dev/null \
             | grep -E "^(LAYOUT|QUERY|PRUNING|COMPACTION)" >> "$RESULTS/run.log"; }
 
+# Start from an empty results directory: files from an earlier run (possibly owned by
+# another user, e.g. a CI checkout) must never be read back as this run's results.
+rm -f "$RESULTS"/*.json "$RESULTS"/*.log
 : > "$RESULTS/run.log"
 log "streaming ingestion of bench.* into $NAMESPACE with 5,000-offset micro-batches"
 started=$SECONDS

@@ -239,7 +239,16 @@ def test_concurrency_limit_returns_429(namespace):
         assert status == 429 and body["error"]["code"] == "too_many_concurrent_queries"
         slow.join(timeout=60)
         assert results["slow"] == 504
-        assert post(test_client, "/query", {"sql": "SELECT 1 FROM hr_readings LIMIT 1"})[0] == 200
+        # The slot is free again, but the client-side timeout does not bound server work: Spark
+        # keeps running the cancelled cross join until the interrupt takes effect, which can
+        # take longer than one query timeout on a small CI runner. The service must recover.
+        recovered_by = time.monotonic() + 90
+        while True:
+            status = post(test_client, "/query", {"sql": "SELECT 1 FROM hr_readings LIMIT 1"})[0]
+            if status == 200 or time.monotonic() > recovered_by:
+                break
+            time.sleep(2)
+        assert status == 200
 
 
 def test_concurrent_requests_on_shared_session_are_isolated(client):
