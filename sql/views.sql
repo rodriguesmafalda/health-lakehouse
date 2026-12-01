@@ -7,6 +7,15 @@
 --   * Filters on derived columns (local_date, night_date) do not prune Iceberg partitions.
 --     Filter on the raw UTC timestamp as well: for local dates [from, to], use
 --     ts >= from - 14 hours AND ts < to + 36 hours (offset limits), then local_date BETWEEN from AND to.
+--   * Heart rate is sampled irregularly and about 12x more often during workouts. Average per
+--     minute first (minute_utc), then across minutes, so dense workout sampling does not dominate.
+--     This minute-bucketed mean is an alternative estimator, not clinical ground truth.
+--   * Missing is not zero. step_count = 0 is an observed zero. Time with no step interval or
+--     heart-rate reading is unobserved (device off, not worn or not synced cannot be told apart).
+--   * A sleep night (night_date) is the local date of session start - 12 hours, assuming
+--     conventional overnight sleep. Sessions reflect segments observed so far.
+--   * Observed coverage counts minutes with any observation. Percentages are relative to a
+--     nominal 24-hour day and can exceed 100 on a 25-hour DST day.
 --   * No semicolons inside comments or strings: statements are split on them.
 
 CREATE OR REPLACE VIEW lake.health.hr_readings (

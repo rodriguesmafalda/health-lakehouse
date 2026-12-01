@@ -317,6 +317,47 @@ materialised (Q5, Q6 and `sleep_sessions` scan twice). Decimal literals (`100000
 DECIMAL results under ANSI, so the views use double literals (`1e6`). `INSERT` in Spark 4
 needs all columns (fixtures pad metadata with NULL).
 
+## Step 6: HTTP API (2026-12-01)
+
+Details are in README "HTTP API".
+
+**D48. FastAPI + a persistent Spark Connect server, optional profile.** Spark Connect reuses
+the same image, configuration and catalog, with no second engine. Client
+`pyspark-client==4.0.5` matches the server's Spark 4.0.5. Conservative client dependencies
+(pandas 2.3.3, pyarrow 21, numpy 2.3.5, grpcio 1.74) avoid pandas 3.x, which is newer than
+PySpark 4.0's tested range. The `api` profile keeps the core system independent. The host port
+binds to 127.0.0.1 and is overridable (`API_HOST_PORT`), and Connect is not published.
+
+**D49. Guard = read-only root + whole-tree statement check + scope-aware relation allowlist
++ function allowlist.** Function names are taken from sqlglot's Spark rendering, not its
+internal class names (e.g. `TimestampTrunc` renders as `DATE_TRUNC`). This is a narrowing
+filter, not a security boundary (limits documented).
+
+**D50. Bounded execution with per-request operation tags.** The tag is set in the worker
+thread (thread-local). On timeout: `interruptTag`, a bounded wait, then 504 with cancellation
+facts. The concurrency slot is released only when the worker returns, so a stuck query keeps
+its slot rather than being double-counted. Tested: the operation was interrupted, the worker
+finished, a second interrupt found nothing, a concurrent request was unaffected, and 429
+applies when full.
+
+**D51. Serialization:** exact decimal strings, UTC `Z` timestamps, NaN/Inf as null, and
+complex types rejected up front from the schema (before collecting rows).
+
+**D52. One semantic source.** `/schema` serves the existing view and column comments, the
+`views.sql` conventions header (extended with sampling, missing vs zero, sleep night and
+coverage notes) and each query file's header. No second semantic model.
+
+**D53. Reconnection:** reset the session on connection or session errors (including
+`NO_ACTIVE_SESSION`, found when testing a server restart), and retry once if the server is
+reachable **and the request deadline has not passed** (unit-tested). The first request after a
+restart takes about 22 s. Limitation: a stale gRPC call already in flight cannot be interrupted
+(the server no longer knows the operation). It keeps its concurrency slot until it fails.
+
+**D54. OOM observation vs verified completeness.** Ingestion was OOM-killed once (shared VM with
+an unrelated stack). Recovery from checkpoints was observed. Completeness was then verified
+separately: the distinct valid event_ids in the retained Kafka topics equal the table's ids,
+with 0 missing and 0 extra per metric. This is identity only, not payload comparison.
+
 ## Storage deep-dive backlog (observations to preserve)
 
 - Small files: each streaming commit writes about 4 files per touched day partition (writes
@@ -391,3 +432,8 @@ needs all columns (fixtures pad metadata with NULL).
 | Q6 population | Implied unobserved users would show up | Human: without a users table they cannot. Population defined as users observed in the range. |
 | Literal types | Used `1000000.0` and got DECIMAL columns | Self-caught by the fixture tests. Switched to double literals. |
 | Test producer | The ingestion test helper wrote Kafka messages from a multi-partition DataFrame, so order across concurrent tasks was not guaranteed. The conflict test passed by luck in Step 4. | Self-caught in the Step 5 regression run (stored bpm 99, expected 70). `coalesce(1)` makes produce order deterministic. Ingestion logic unchanged. |
+| Function guard | Proposed a denylist of dangerous functions | Human: prefer an allowlist and validate the whole tree with scope-aware CTEs. Done (D49). |
+| Cancellation | Planned to release the concurrency slot on timeout | Human: do not release while the operation may still run. Slot released only when the worker returns (D50). |
+| Exposure | Planned to publish port 8000 on all interfaces | Human: bind to localhost and do not publish Connect. Port 8000 also turned out to be taken by an unrelated stack, so it is configurable. |
+| Reconnection | Assumed connection errors would match "UNAVAILABLE"/session patterns | Self-caught by restarting Spark Connect: the client raised `NO_ACTIVE_SESSION` and the API never recovered. Added pattern, reset on unreachable, and one retry (D53). |
+| Measurement script | A shell `wait` also waited on the background memory sampler, hanging the run | Self-caught. Measurements re-run without it. |

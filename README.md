@@ -4,7 +4,7 @@ AI-queryable health data system: synthetic wearable events → Kafka → Spark S
 Streaming → Iceberg (Parquet) on S3-compatible storage → Spark SQL.
 
 > Work in progress: stack compatibility (Step 0), data model (Step 1), generator (Step 2),
-> Kafka publishing (Step 3), Spark ingestion (Step 4), query layer (Step 5). Architecture,
+> Kafka publishing (Step 3), Spark ingestion (Step 4), query layer (Step 5), HTTP API (Step 6). Architecture,
 > decisions and trade-offs are documented here as components land; see [DECISIONS.md](DECISIONS.md).
 
 ## Data model
@@ -630,6 +630,146 @@ activity contexts appear to be the main contributor to the difference, consisten
 generator-side result (85.4 vs 74.8), but they are not shown to be the only cause. The
 minute-bucketed mean is an alternative estimator that reduces this sampling effect. It is not
 a clinically validated ground truth.
+
+## HTTP API (Bonus 1)
+
+An optional FastAPI service over a persistent **Spark Connect** server. The server uses the same
+Spark image and `spark-defaults` (Iceberg `lake` catalog, UTC, ANSI). Both run under the Compose
+profile `api`, so the core system never depends on them.
+
+```bash
+docker compose --profile api up -d                        # spark-connect + api
+API_HOST_PORT=8001 docker compose --profile api up -d     # if host port 8000 is taken
+curl localhost:8000/health
+curl -X POST localhost:8000/query/template -H 'content-type: application/json' \
+  -d '{"name":"q1","params":{"user":"user-0001","from":"2026-11-24","to":"2026-11-30"}}'
+docker compose --profile test run --rm api-test           # 71 unit + 22 integration tests
+```
+
+**This is a trusted local demonstration over synthetic data, not a production security
+boundary.** There is no authentication. The HTTP port is bound to `127.0.0.1`, and Spark Connect
+(15002) is not published to the host.
+
+### Endpoints
+
+| Endpoint | Purpose |
+|---|---|
+| `GET /health` | Readiness: a TCP probe, then a session round-trip (5 s bound). Returns 503 `engine_unavailable` otherwise. |
+| `GET /schema` | Views and tables with column descriptions (from `DESCRIBE`, i.e. the Step 5 comments), the analytical conventions (the header of `sql/views.sql`), the templates with their descriptions (each file's header) and the limits. **One semantic source**, reused by the NL layer. |
+| `POST /query` | `{"sql", "max_rows"?, "timeout_s"?}`. Validated read-only SQL. |
+| `POST /query/template` | `{"name", "params", "max_rows"?, "timeout_s"?}`. The same files and parameter validation as the CLI, bound with `args`. |
+
+Success responses have the same shape for both query endpoints:
+
+```json
+{"columns":[{"name":"local_date","type":"date"},{"name":"resting_hr_bpm","type":"double"},...],
+ "rows":[["2026-11-28",75.74,775,881],...], "row_count":3, "truncated":false, "max_rows":1000,
+ "duration_ms":1396, "request_id":"api-a46f...", "template":"q1"}
+```
+
+Serialization rules:
+
+- Timestamps are ISO-8601 UTC with `Z` (the API runs with `TZ=UTC`, and the session time zone is UTC).
+- Dates are `YYYY-MM-DD`.
+- **Decimals are exact strings.**
+- NaN and ±Inf become `null` (JSON has no representation for them).
+- Array, map, struct and binary columns are **rejected** (400 `unsupported_result_type`)
+  rather than serialized loosely.
+
+Errors are always `{"error": {"code", "message", "details"}}`. That includes FastAPI request
+validation errors (400 `invalid_request`), unknown routes (404) and wrong methods (405). Engine
+messages are reduced to their first line with hosts, IPs and `sc://` URLs removed. Stack traces
+stay in the server log.
+
+| HTTP | Codes |
+|---|---|
+| 400 | `invalid_request`, `invalid_sql`, `multiple_statements`, `invalid_parameters`, `query_error`, `unsupported_result_type` |
+| 403 | `forbidden_statement`, `forbidden_object`, `forbidden_function` |
+| 404 | `unknown_template`, `not_found` |
+| 429 | `too_many_concurrent_queries` |
+| 503 | `engine_unavailable` |
+| 504 | `timeout` (details include `operations_interrupted` and `worker_finished`) |
+
+### SQL validation ([api/guard.py](api/guard.py), sqlglot 30.32, Spark dialect)
+
+1. At most 10,000 characters. Exactly one statement (a trailing `;` or comment is ignored).
+2. The root must be a read-only query (`SELECT`, set operation, or subquery), and the **whole
+   tree** must contain no DDL, DML, `SET`, `USE`, `CACHE`, `DESCRIBE`, command or transaction node.
+3. **Relations are scope-aware.** An unqualified name that matches a CTE visible in its scope
+   is that CTE, and its body is validated in its own scope. Every other relation, at any depth
+   (subqueries, set operations, scalar subqueries), must be one of the 7 allowlisted relations,
+   written as `x`, `health.x` or `lake.health.x`. The session runs `USE lake.health` once at
+   creation, so unqualified names resolve to the configured namespace. Rejected: other
+   namespaces and catalogs, Iceberg metadata tables (`heart_rate.files`), file sources
+   (``parquet.`s3://…` ``), and table-valued functions (`range()`, `read_files()`).
+4. **Function allowlist** (aggregates, window, date/time, math, string, `CAST`, `explode`,
+   `sequence`), checked by the name Spark would execute. Anything else is rejected, including
+   `reflect`, `java_method`, `input_file_name`, `uuid` and UDFs.
+5. Templates skip the guard (they are trusted files), but a test checks that all seven pass it.
+
+**Limitations: SQL validation is not a security boundary.**
+
+- sqlglot and Spark parse independently and may disagree. A construct one accepts could mean
+  something else to the other.
+- The allowlist grants read access to everything in `lake.health`.
+- Some Spark constructs cannot be parsed by sqlglot (for example named parameter markers named
+  after keywords), so valid Spark SQL can be rejected.
+- Expensive queries, such as a three-way cross join, pass validation. Only the timeout and the
+  concurrency limit bound them.
+- In production this would be enforced by the catalog: a read-only principal, Unity Catalog
+  grants or row-level security, authentication, and quotas.
+
+### Execution limits, cancellation and concurrency
+
+- `max_rows`: default 1,000, capped at 10,000. Implemented as `df.limit(n+1)`, which keeps
+  `ORDER BY` and detects truncation. **Neither `LIMIT` nor `max_rows` bounds the data scanned.**
+- **Timeout** (default 30 s, maximum 120 s): the query runs in a worker thread that sets its own
+  Spark Connect **operation tag** (tags are thread-local in the client). On timeout the API calls
+  `interruptTag(tag)` and waits up to 10 s for the worker.
+  - The 504 reports how many operations were interrupted and whether the worker finished.
+  - **The client-side timeout is not a strict bound on server resources.** Work continues until
+    the interrupt takes effect.
+  - Tested: the timed-out operation was interrupted (`operations_interrupted: 1`), the worker
+    finished, and a second interrupt for the same tag found nothing running.
+- **Concurrency** (default 2): a new request beyond the limit gets 429 immediately. **A slot is
+  released only when the worker thread returns**, not when the 504 is sent, so a query that
+  ignores the interrupt keeps its slot.
+- **Isolation, tested:** cancelling one request's tag left a concurrent long query on the same
+  shared session running. Concurrent queries on the shared session returned their own results.
+- **Shared session:** one Spark Connect session per process. `USE <namespace>` runs only at
+  creation, and requests never change session configuration.
+  - On a connection or session error the session is dropped. If the server is reachable again,
+    the request retries once on a new session, **only if the request deadline has not passed**
+    (unit-tested), so a retry never extends a timed-out request.
+  - Measured: after a Spark Connect restart, the first request recovered by itself in 21.9 s
+    (the stale gRPC call times out first). The next took 0.3 s.
+
+### Measured (arm64, Podman, warm Iceberg tables in `lake.health`)
+
+| Request | Cold (first after start) | Warm |
+|---|---|---|
+| `q1` template (7 days, 1 user) | 3.9 s | 0.5–0.8 s |
+| Raw SQL aggregate (2 days) | 0.6 s | 0.34 s |
+| `/schema` | 0.40 s | 3 ms (cached) |
+| `q6` template (7 days, all users) | 3.1–4.7 s | |
+
+Memory, steady state:
+
+- API about 100 MiB, Spark Connect about 1.0 GiB.
+- This project with ingestion, generator and API all running: about 3.3 GB (ingestion peaks at
+  about 2.1 GB while catching up).
+
+During these measurements the dev machine's Docker VM (7.7 GB) also ran an unrelated older
+stack using about 3.3 GB, and the ingestion container was **OOM-killed** once.
+- **Observed:** Compose restarted it and it resumed from its checkpoints.
+- **Independently verified afterwards** with a reconciliation, after letting ingestion catch up:
+  every distinct valid `event_id` in the retained Kafka topics is in the table exactly once, with
+  0 missing and 0 extra (heart_rate 109,096 / steps 16,893 / sleep_stages 1,367, from 403,223 /
+  62,304 / 4,972 Kafka rows including duplicates). This checks event identity, not payload
+  equality. No conflicts were logged.
+- The combined load of both stacks does not fit in the VM.
+Running the full stack plus the API needs about 5 GB free for this project. More is needed for a
+local LLM later.
 
 ## Prerequisites
 

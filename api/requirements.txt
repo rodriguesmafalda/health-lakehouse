@@ -1,0 +1,10 @@
+pyspark-client==4.0.5
+pandas==2.3.3
+pyarrow==21.0.0
+numpy==2.3.5
+grpcio==1.74.0
+grpcio-status==1.74.0
+googleapis-common-protos==1.70.0
+fastapi==0.163.1
+uvicorn==0.54.0
+sqlglot==30.32.0

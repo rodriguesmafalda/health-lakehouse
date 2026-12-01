@@ -179,6 +179,53 @@ services:
     entrypoint: ["python3", "-m", "pytest"]
     command: ["-v"]
 
+  # Spark Connect server for the HTTP API (optional "api" profile). Same image and
+  # spark-defaults (lake catalog, UTC, ANSI). Not published to the host.
+  spark-connect:
+    build: *spark-build
+    profiles: ["api", "test"]
+    depends_on:
+      iceberg-rest:
+        condition: service_healthy
+    environment:
+      <<: *s3-env
+      SPARK_NO_DAEMONIZE: "1"            # run start-connect-server.sh in the foreground
+      SPARK_LOG_DIR: /tmp/spark-logs
+      SPARK_PID_DIR: /tmp
+    entrypoint: ["/opt/spark/sbin/start-connect-server.sh", "--driver-memory", "1g",
+                 "--conf", "spark.connect.grpc.binding.port=15002"]
+    healthcheck:
+      test: ["CMD-SHELL", "bash -c '</dev/tcp/localhost/15002'"]
+      interval: 5s
+      retries: 30
+
+  # HTTP query API (optional "api" profile), bound to localhost only.
+  api:
+    build: &api-build
+      context: .
+      dockerfile: api/Dockerfile
+    profiles: ["api"]
+    depends_on:
+      spark-connect:
+        condition: service_healthy
+    environment:
+      SPARK_REMOTE: sc://spark-connect:15002
+      API_NAMESPACE: lake.health
+    ports:
+      - "127.0.0.1:${API_HOST_PORT:-8000}:8000"   # localhost only, override if 8000 is taken
+
+  # API unit + integration tests against spark-connect (private fixture namespace).
+  api-test:
+    build: *api-build
+    profiles: ["test"]
+    depends_on:
+      spark-connect:
+        condition: service_healthy
+    environment:
+      SPARK_REMOTE: sc://spark-connect:15002
+    entrypoint: ["python", "-m", "pytest"]
+    command: ["-v"]
+
   # Representative analytical queries (sql/queries), parameters bound, never substituted:
   #   docker compose run --rm query q1 user=user-0001 from=2026-11-24 to=2026-11-30
   query:
