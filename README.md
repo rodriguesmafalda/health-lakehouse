@@ -83,6 +83,10 @@ docker compose --profile test run --rm api-test         # guard, API, NL layer, 
 ./scripts/smoke.sh                                      # stack compatibility smoke test
 ```
 
+GitHub Actions ([.github/workflows/ci.yml](.github/workflows/ci.yml)) runs the same suites on
+every push to `main`: the tests that need no services on plain Python 3.13, then the Docker
+suites and the smoke test, and, in parallel, the reliability deep dive with its pass criteria.
+
 `docker compose down -v` removes this project's containers and volumes.
 
 ## Main findings

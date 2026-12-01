@@ -1,0 +1,99 @@
+name: ci
+
+on:
+  push:
+    branches: [main]
+  pull_request:
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: ci-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  unit:
+    name: Unit tests (generator, SQL guard, NL layer, evaluation runner)
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.13"
+          cache: pip
+          cache-dependency-path: |
+            generator/requirements*.txt
+            api/requirements*.txt
+      - name: Install dependencies
+        run: >
+          pip install -r generator/requirements.txt -r generator/requirements-dev.txt
+          -r api/requirements.txt -r api/requirements-dev.txt
+      - name: Generator (deterministic invariants and plausibility)
+        working-directory: generator
+        run: python -m pytest -q tests/test_correctness.py tests/test_plausibility.py
+      - name: API without Spark (guard, NL layer, evaluation runner, serialization)
+        working-directory: api
+        run: python -m pytest -q tests/test_guard.py tests/test_nl.py tests/test_eval_runner.py tests/test_serialization.py
+
+  integration:
+    name: Integration (Kafka, Spark + Iceberg, Spark Connect API, smoke)
+    needs: unit
+    runs-on: ubuntu-latest
+    timeout-minutes: 45
+    steps:
+      - uses: actions/checkout@v4
+      - name: Build images
+        run: docker compose --profile test --profile api build
+      - name: Generator against Kafka
+        run: docker compose --profile test run --rm generator-test -q
+      - name: Ingestion and analytical queries (Spark + Iceberg)
+        run: docker compose --profile test run --rm ingestion-test -q
+      - name: HTTP API and NL layer against Spark Connect
+        run: docker compose --profile test run --rm api-test -q
+      - name: Stack smoke test
+        run: ./scripts/smoke.sh
+      - name: Logs on failure
+        if: failure()
+        run: docker compose --profile test --profile api logs --tail 200
+      - name: Clean up
+        if: always()
+        run: docker compose --profile test --profile api --profile smoke down -v
+
+  reliability:
+    name: Reliability deep dive (crash after commit, replay, bad input)
+    needs: unit
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@v4
+      - name: Build images
+        run: docker compose --profile test build generator ingestion ingestion-test
+      - name: Start Kafka, storage and catalog
+        run: docker compose up -d --wait kafka iceberg-rest
+      - name: Run R1, R3 and R4
+        run: ./scripts/experiments/reliability.sh
+      - name: Check the results
+        # The script records results rather than failing; these are its pass criteria.
+        run: |
+          log=docs/deep-dives/results/reliability/run.log
+          cat "$log"
+          grep -q "r1_crash: exit_code=1" "$log"
+          grep -q "r1_restart: exit_code=0" "$log"
+          test "$(grep -c '^RESULT PASS' "$log")" -eq 4
+          test "$(grep -c '^RECONCILED' "$log")" -eq 3
+          ! grep -qE '^RESULT FAIL|^MISMATCH|: CHANGED$' "$log"
+      - name: Keep the results
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: reliability-results
+          path: docs/deep-dives/results/reliability/
+      - name: Logs on failure
+        if: failure()
+        run: docker compose logs --tail 200
+      - name: Clean up
+        if: always()
+        run: docker compose down -v
