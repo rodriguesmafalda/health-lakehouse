@@ -81,15 +81,15 @@ def test_accepts_read_only_analytics(sql):
 
 @pytest.mark.parametrize("sql,code", REJECT)
 def test_rejects(sql, code):
-    with pytest.raises(GuardError) as err:
+    with pytest.raises(GuardError) as excinfo:
         validate(sql)
-    assert err.value.code == code, err.value.message
+    assert excinfo.value.code == code, excinfo.value.message
 
 
 def test_rejects_overlong_sql():
-    with pytest.raises(GuardError) as err:
+    with pytest.raises(GuardError) as excinfo:
         validate("SELECT 1 FROM hr_readings WHERE " + " OR ".join(["bpm = 1"] * (MAX_SQL_CHARS // 8)))
-    assert err.value.code == "invalid_sql"
+    assert excinfo.value.code == "invalid_sql"
 
 
 def test_namespace_is_configurable():
@@ -101,7 +101,7 @@ def test_namespace_is_configurable():
 @pytest.mark.parametrize("path", sorted(glob.glob(os.path.join(os.path.dirname(__file__), "..", "..", "sql", "queries", "*.sql"))))
 def test_guard_accepts_the_project_query_templates(path):
     """The trusted templates bypass the guard, but realistic analytics must pass it too."""
-    with open(path) as f:
+    with open(path) as sql_file:
         # sqlglot does not parse Spark's named markers when the name is a keyword (:from, :to, :end),
         # so markers are replaced with a literal for this check only.
-        validate(re.sub(r":[a-z_]+\b", "NULL", f.read()))
+        validate(re.sub(r":[a-z_]+\b", "NULL", sql_file.read()))

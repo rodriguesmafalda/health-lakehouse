@@ -8,3 +8,5 @@ googleapis-common-protos==1.70.0
 fastapi==0.163.1
 uvicorn==0.54.0
 sqlglot==30.32.0
+httpx==0.28.1
+anthropic==2.8.0

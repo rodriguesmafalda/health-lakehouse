@@ -41,10 +41,12 @@ FUNCTIONS = frozenset("""
 READ_ONLY_ROOTS = (exp.Select, exp.Union, exp.Intersect, exp.Except, exp.Subquery)
 FORBIDDEN_NODES = (exp.DDL, exp.DML, exp.Command, exp.Set, exp.Use, exp.Cache, exp.Uncache,
                    exp.Describe, exp.Transaction, exp.Commit, exp.Rollback, exp.LoadData, exp.Copy)
-_NAME = re.compile(r"^([A-Za-z_][A-Za-z0-9_]*)\s*\(")
+_FUNCTION_CALL_NAME = re.compile(r"^([A-Za-z_][A-Za-z0-9_]*)\s*\(")
 
 
 class GuardError(ValueError):
+    """A rejected query: machine-readable `code`, human `message`, and the HTTP `status` to return."""
+
     def __init__(self, code: str, message: str, status: int):
         super().__init__(message)
         self.code, self.message, self.status = code, message, status
@@ -55,8 +57,8 @@ def validate(sql: str, catalog: str = "lake", namespace: str = "health") -> exp.
     if len(sql) > MAX_SQL_CHARS:
         raise GuardError("invalid_sql", f"SQL longer than {MAX_SQL_CHARS} characters", 400)
     try:
-        statements = [s for s in sqlglot.parse(sql, read="spark")
-                      if s is not None and not isinstance(s, exp.Semicolon)]
+        statements = [parsed for parsed in sqlglot.parse(sql, read="spark")
+                      if parsed is not None and not isinstance(parsed, exp.Semicolon)]
     except (ParseError, TokenError) as exc:
         raise GuardError("invalid_sql", f"could not parse SQL: {str(exc).splitlines()[0][:200]}", 400) from None
     if not statements:
@@ -95,20 +97,22 @@ def _check_table(table: exp.Table, catalog: str, namespace: str) -> None:
     if not isinstance(table.this, exp.Identifier):
         raise GuardError("forbidden_object", "table-valued functions and nested paths are not allowed", 403)
     name = table.name.lower()
-    qualified = ".".join(p for p in (table.catalog, table.db, table.name) if p)
-    if (table.catalog and table.catalog.lower() != catalog) or (table.db and table.db.lower() != namespace) \
-            or (table.catalog and not table.db) or name not in RELATIONS:
+    qualified = ".".join(part for part in (table.catalog, table.db, table.name) if part)
+    wrong_catalog = bool(table.catalog) and table.catalog.lower() != catalog
+    wrong_namespace = bool(table.db) and table.db.lower() != namespace
+    catalog_without_namespace = bool(table.catalog) and not table.db
+    if wrong_catalog or wrong_namespace or catalog_without_namespace or name not in RELATIONS:
         raise GuardError("forbidden_object",
                          f"relation {qualified!r} is not allowed; use one of {sorted(RELATIONS)} "
                          f"in {catalog}.{namespace}", 403)
 
 
 def _check_functions(statement: exp.Expression) -> None:
-    for func in statement.find_all(exp.Func):
-        if isinstance(func, (exp.Anonymous,)):
-            name = func.name.upper()
+    for function in statement.find_all(exp.Func):
+        if isinstance(function, exp.Anonymous):
+            name = function.name.upper()
         else:
-            match = _NAME.match(func.sql(dialect="spark"))
+            match = _FUNCTION_CALL_NAME.match(function.sql(dialect="spark"))
             if not match:
                 continue  # rendered as an operator or keyword (e.g. CURRENT_DATE), not a call
             name = match.group(1).upper()

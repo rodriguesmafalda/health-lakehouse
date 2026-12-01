@@ -208,9 +208,17 @@ services:
     depends_on:
       spark-connect:
         condition: service_healthy
-    environment:
+    environment: &api-env
       SPARK_REMOTE: sc://spark-connect:15002
       API_NAMESPACE: lake.health
+      # Natural-language questions (POST /ask): disabled unless LLM_PROVIDER is set.
+      #   anthropic:          LLM_MODEL=claude-opus-5-5, ANTHROPIC_API_KEY
+      #   openai_compatible:  LLM_MODEL=qwen2.5-coder:3b, LLM_BASE_URL=http://ollama:11434/v1
+      LLM_PROVIDER: ${LLM_PROVIDER:-disabled}
+      LLM_MODEL: ${LLM_MODEL:-}
+      LLM_BASE_URL: ${LLM_BASE_URL:-}
+      LLM_API_KEY: ${LLM_API_KEY:-}
+      ANTHROPIC_API_KEY: ${ANTHROPIC_API_KEY:-}
     ports:
       - "127.0.0.1:${API_HOST_PORT:-8000}:8000"   # localhost only, override if 8000 is taken
 
@@ -222,9 +230,18 @@ services:
       spark-connect:
         condition: service_healthy
     environment:
-      SPARK_REMOTE: sc://spark-connect:15002
+      <<: *api-env
     entrypoint: ["python", "-m", "pytest"]
     command: ["-v"]
+
+  # Optional local model for POST /ask (profile "nl"). Pull a model once:
+  #   docker compose --profile nl exec ollama ollama pull qwen2.5-coder:3b
+  # CPU-only inside the Docker VM: expect tens of seconds per question and ~3 GB of memory.
+  ollama:
+    image: ollama/ollama:0.40.16
+    profiles: ["nl"]
+    volumes:
+      - ollama-models:/root/.ollama
 
   # Representative analytical queries (sql/queries), parameters bound, never substituted:
   #   docker compose run --rm query q1 user=user-0001 from=2026-11-24 to=2026-11-30
@@ -256,6 +273,7 @@ services:
     command: ["run"]
 
 volumes:
+  ollama-models:
   kafka-data:
   seaweedfs-data:
   catalog-data:

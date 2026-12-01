@@ -1,7 +1,8 @@
-"""HTTP query API: validated read-only SQL and parameterized analytical templates over Spark Connect.
+"""HTTP query API over Spark Connect: validated read-only SQL, parameterized analytical
+templates, and (optionally) natural-language questions translated by an LLM.
 
-A trusted local demonstration over synthetic data, not a production security boundary
-(no authentication, and SQL validation is a narrowing filter, not isolation).
+A trusted local demonstration over synthetic data, not a production security boundary:
+there is no authentication, and SQL validation is a narrowing filter, not isolation.
 """
 
 import asyncio
@@ -10,7 +11,8 @@ import os
 import sys
 import time
 import uuid
-from dataclasses import dataclass, field
+from dataclasses import dataclass
+from datetime import UTC, date, datetime
 
 from fastapi import FastAPI, Request
 from fastapi.exceptions import RequestValidationError
@@ -18,17 +20,27 @@ from fastapi.responses import JSONResponse
 from pydantic import BaseModel, Field
 from starlette.exceptions import HTTPException as StarletteHTTPException
 
-import guard
-from engine import Engine, EngineError
-
+# scripts/ holds query.py: the same template files and parameter validation as the CLI.
+# It must be importable before nl, which uses it too.
 sys.path.insert(0, os.path.join(os.path.dirname(os.path.abspath(__file__)), "..", "scripts"))
-import query as templates  # noqa: E402  - the same template files and parameter validation as the CLI
+
+import guard  # noqa: E402
+import nl  # noqa: E402
+import query as templates  # noqa: E402
+from engine import Engine, EngineError  # noqa: E402
+from llm import LlmClient, LlmError, create_llm_client  # noqa: E402
 
 SQL_DIR = os.path.join(os.path.dirname(os.path.abspath(__file__)), "..", "sql")
 VIEWS = ("hr_readings", "steps_intervals", "sleep_segments", "sleep_sessions")
 TABLES = ("heart_rate", "steps", "sleep_stages")
+LATEST_DATA_DATE_CACHE_S = 300
+
 log = logging.getLogger("api")
 logging.basicConfig(level=logging.INFO, format="%(asctime)s %(levelname)s %(name)s %(message)s")
+
+
+def _optional_date(value: str | None) -> date | None:
+    return date.fromisoformat(value) if value else None
 
 
 @dataclass
@@ -37,12 +49,17 @@ class Settings:
     namespace: str = os.environ.get("API_NAMESPACE", "lake.health")
     default_rows: int = int(os.environ.get("API_DEFAULT_ROWS", "1000"))
     max_rows: int = int(os.environ.get("API_MAX_ROWS", "10000"))
-    timeout_s: float = float(os.environ.get("API_QUERY_TIMEOUT_S", "30"))
-    max_timeout_s: float = float(os.environ.get("API_MAX_TIMEOUT_S", "120"))
-    max_concurrent: int = int(os.environ.get("API_MAX_CONCURRENT", "2"))
+    query_timeout_s: float = float(os.environ.get("API_QUERY_TIMEOUT_S", "30"))
+    max_query_timeout_s: float = float(os.environ.get("API_MAX_TIMEOUT_S", "120"))
+    max_concurrent_queries: int = int(os.environ.get("API_MAX_CONCURRENT", "2"))
     cancel_grace_s: float = float(os.environ.get("API_CANCEL_GRACE_S", "10"))
     health_timeout_s: float = 5.0
-    extra: dict = field(default_factory=dict)
+    # Natural-language questions: one deadline covers generation, repair and execution.
+    ask_timeout_s: float = float(os.environ.get("ASK_TIMEOUT_S", "90"))
+    max_concurrent_questions: int = int(os.environ.get("ASK_MAX_CONCURRENT", "1"))
+    plan_repair_attempts: int = int(os.environ.get("ASK_REPAIR_ATTEMPTS", "1"))
+    # Fixed "today" for reproducible evaluation. Unset: the current UTC date.
+    today: date | None = _optional_date(os.environ.get("ASK_TODAY"))
 
 
 class ApiError(Exception):
@@ -64,14 +81,24 @@ class TemplateRequest(BaseModel):
     timeout_s: float | None = Field(default=None, gt=0)
 
 
-def error_body(code: str, message: str, details=None) -> dict:
+class AskRequest(BaseModel):
+    question: str = Field(min_length=1, max_length=nl.QUESTION_MAX_CHARS)
+    max_rows: int | None = Field(default=None, ge=1)
+
+
+PLAN_STATUS_TO_RESPONSE_STATUS = {
+    "query": "answered", "clarify": "clarification_needed", "unsupported": "unsupported"}
+
+
+def error_body(code: str, message: str, details: dict | list | None = None) -> dict:
     return {"error": {"code": code, "message": message, "details": details or {}}}
 
 
-def _leading_comments(path: str) -> list[str]:
+def leading_comment_lines(path: str) -> list[str]:
+    """The `--` comment block at the top of a SQL file (its documentation)."""
     lines = []
-    with open(path) as f:
-        for line in f:
+    with open(path) as sql_file:
+        for line in sql_file:
             if not line.startswith("--"):
                 if lines:
                     break
@@ -82,85 +109,169 @@ def _leading_comments(path: str) -> list[str]:
     return lines
 
 
-def create_app(settings: Settings | None = None, engine: Engine | None = None) -> FastAPI:
+def create_app(settings: Settings | None = None, engine: Engine | None = None,
+               llm_client: LlmClient | None = None, use_configured_llm: bool = True) -> FastAPI:
     settings = settings or Settings()
     engine = engine or Engine(settings.remote, settings.namespace)
-    catalog, namespace = settings.namespace.split(".", 1)
+    if llm_client is None and use_configured_llm:
+        llm_client = create_llm_client()
+    catalog, schema_name = settings.namespace.split(".", 1)
+
     app = FastAPI(title="Health lakehouse query API", version="1")
-    app.state.settings, app.state.engine, app.state.schema = settings, engine, None
-    semaphore = asyncio.Semaphore(settings.max_concurrent)
+    app.state.settings, app.state.engine, app.state.llm_client = settings, engine, llm_client
+    app.state.schema = None
+    app.state.system_prompt = None
+    app.state.latest_data_date = None
+    app.state.latest_data_date_checked_at = 0.0
+    query_slots = asyncio.Semaphore(settings.max_concurrent_queries)
+    question_slots = asyncio.Semaphore(settings.max_concurrent_questions)
 
     # ------------------------------------------------------------------ errors
 
     @app.exception_handler(ApiError)
-    async def api_error(_: Request, exc: ApiError):
-        return JSONResponse(error_body(exc.code, exc.message, exc.details), status_code=exc.status)
+    async def handle_api_error(_: Request, error: ApiError):
+        return JSONResponse(error_body(error.code, error.message, error.details), status_code=error.status)
 
     @app.exception_handler(guard.GuardError)
-    async def guard_error(_: Request, exc: guard.GuardError):
-        return JSONResponse(error_body(exc.code, exc.message), status_code=exc.status)
+    async def handle_guard_error(_: Request, error: guard.GuardError):
+        return JSONResponse(error_body(error.code, error.message), status_code=error.status)
 
     @app.exception_handler(EngineError)
-    async def engine_error(_: Request, exc: EngineError):
-        return JSONResponse(error_body(exc.code, exc.message), status_code=exc.status)
+    async def handle_engine_error(_: Request, error: EngineError):
+        return JSONResponse(error_body(error.code, error.message), status_code=error.status)
+
+    @app.exception_handler(LlmError)
+    async def handle_llm_error(_: Request, error: LlmError):
+        return JSONResponse(error_body(error.code, error.message), status_code=error.status)
 
     @app.exception_handler(RequestValidationError)
-    async def validation_error(_: Request, exc: RequestValidationError):
-        details = [{"field": ".".join(str(p) for p in e.get("loc", ())), "message": e.get("msg", "")}
-                   for e in exc.errors()]  # no input values echoed back
-        return JSONResponse(error_body("invalid_request", "request body is invalid", {"errors": details}), status_code=400)
+    async def handle_validation_error(_: Request, error: RequestValidationError):
+        # Report where the request is wrong, without echoing the submitted values back.
+        problems = [{"field": ".".join(str(part) for part in problem.get("loc", ())), "message": problem.get("msg", "")}
+                    for problem in error.errors()]
+        return JSONResponse(error_body("invalid_request", "request body is invalid", {"errors": problems}),
+                            status_code=400)
 
     @app.exception_handler(StarletteHTTPException)
-    async def http_error(_: Request, exc: StarletteHTTPException):
-        code = {404: "not_found", 405: "method_not_allowed"}.get(exc.status_code, "http_error")
-        return JSONResponse(error_body(code, str(exc.detail)), status_code=exc.status_code)
+    async def handle_http_error(_: Request, error: StarletteHTTPException):
+        code = {404: "not_found", 405: "method_not_allowed"}.get(error.status_code, "http_error")
+        return JSONResponse(error_body(code, str(error.detail)), status_code=error.status_code)
 
     @app.exception_handler(Exception)
-    async def unexpected(_: Request, exc: Exception):
+    async def handle_unexpected_error(_: Request, error: Exception):
         log.exception("unexpected error")  # details stay in the server log
         return JSONResponse(error_body("internal_error", "internal error"), status_code=500)
 
-    # ------------------------------------------------------------------ execution
+    # ------------------------------------------------------------------ bounded execution
 
-    def limits(max_rows, timeout_s):
-        rows = max_rows or settings.default_rows
-        if rows > settings.max_rows:
+    def resolve_limits(max_rows: int | None, timeout_s: float | None) -> tuple[int, float]:
+        row_limit = max_rows or settings.default_rows
+        if row_limit > settings.max_rows:
             raise ApiError("invalid_request", f"max_rows must be <= {settings.max_rows}", 400)
-        timeout = timeout_s or settings.timeout_s
-        if timeout > settings.max_timeout_s:
-            raise ApiError("invalid_request", f"timeout_s must be <= {settings.max_timeout_s}", 400)
-        return rows, timeout
+        timeout = timeout_s or settings.query_timeout_s
+        if timeout > settings.max_query_timeout_s:
+            raise ApiError("invalid_request", f"timeout_s must be <= {settings.max_query_timeout_s}", 400)
+        return row_limit, timeout
 
-    async def run_bounded(sql: str, args: dict | None, max_rows: int, timeout_s: float) -> dict:
-        if semaphore.locked():
-            raise ApiError("too_many_concurrent_queries", f"at most {settings.max_concurrent} concurrent queries", 429)
+    async def run_query_bounded(sql: str, arguments: dict | None, row_limit: int, timeout_s: float) -> dict:
+        """Run one query with a timeout, server-side cancellation and a concurrency slot."""
+        if query_slots.locked():
+            raise ApiError("too_many_concurrent_queries",
+                           f"at most {settings.max_concurrent_queries} concurrent queries", 429)
         if not await asyncio.to_thread(engine.reachable):
             engine.reset()  # a restarted server will not know the old session
             raise ApiError("engine_unavailable", "query engine is not reachable", 503)
-        await semaphore.acquire()
-        tag = f"api-{uuid.uuid4().hex}"
+
+        await query_slots.acquire()
+        operation_tag = f"api-{uuid.uuid4().hex}"
         started = time.monotonic()
         deadline = started + timeout_s  # also bounds the engine's single reconnect retry
-        task = asyncio.ensure_future(asyncio.to_thread(engine.execute, sql, args, max_rows, tag, deadline))
-        # The slot is released only when the worker thread returns, never on timeout alone.
-        task.add_done_callback(lambda t: (semaphore.release(), t.cancelled() or t.exception()))
+        worker = asyncio.ensure_future(
+            asyncio.to_thread(engine.execute, sql, arguments, row_limit, operation_tag, deadline))
+        # The slot is released only when the worker thread returns, never on timeout alone:
+        # a query that ignores the interrupt keeps occupying its slot.
+        worker.add_done_callback(lambda finished: _release_slot(query_slots, finished))
         try:
-            result = await asyncio.wait_for(asyncio.shield(task), timeout_s)
-        except asyncio.TimeoutError:
-            interrupted = await asyncio.wait_for(asyncio.to_thread(engine.interrupt, tag), settings.cancel_grace_s)
-            try:
-                await asyncio.wait_for(asyncio.shield(task), settings.cancel_grace_s)
-                finished = True
-            except asyncio.TimeoutError:
-                finished = False
-            except Exception:  # noqa: BLE001 - the expected outcome is a cancellation error
-                finished = True
-            raise ApiError("timeout", f"query exceeded {timeout_s} s", 504, {
-                "request_id": tag, "cancel_requested": True, "operations_interrupted": len(interrupted),
-                "worker_finished": finished}) from None
+            result = await asyncio.wait_for(asyncio.shield(worker), timeout_s)
+        except TimeoutError:
+            interrupted_operations = await asyncio.wait_for(
+                asyncio.to_thread(engine.interrupt, operation_tag), settings.cancel_grace_s)
+            worker_finished = await _wait_briefly(worker, settings.cancel_grace_s)
+            raise ApiError("timeout", f"query exceeded {timeout_s:.1f} s", 504, {
+                "request_id": operation_tag, "cancel_requested": True,
+                "operations_interrupted": len(interrupted_operations), "worker_finished": worker_finished}) from None
+
         return {"columns": result.columns, "rows": result.rows, "row_count": len(result.rows),
-                "truncated": result.truncated, "max_rows": max_rows,
-                "duration_ms": round((time.monotonic() - started) * 1000), "request_id": tag}
+                "truncated": result.truncated, "max_rows": row_limit,
+                "duration_ms": round((time.monotonic() - started) * 1000), "request_id": operation_tag}
+
+    async def generate_plan_bounded(user_message: str, deadline: float) -> str:
+        """One LLM call within the question's deadline and the question concurrency limit."""
+        if question_slots.locked():
+            raise ApiError("too_many_concurrent_questions",
+                           f"at most {settings.max_concurrent_questions} concurrent questions", 429)
+        remaining_s = deadline - time.monotonic()
+        if remaining_s <= 0:
+            raise ApiError("timeout", "the question deadline passed before the model was called", 504)
+
+        await question_slots.acquire()
+        worker = asyncio.ensure_future(asyncio.to_thread(
+            llm_client.generate_json, app.state.system_prompt, user_message, nl.PLAN_JSON_SCHEMA, remaining_s))
+        worker.add_done_callback(lambda finished: _release_slot(question_slots, finished))
+        try:
+            # The client's own timeout (remaining_s) normally fires first; the margin covers thread start-up.
+            return await asyncio.wait_for(asyncio.shield(worker), remaining_s + 2)
+        except TimeoutError:
+            raise ApiError("llm_timeout", "the model did not respond within the question deadline", 504) from None
+
+    # ------------------------------------------------------------------ metadata
+
+    def build_schema() -> dict:
+        spark = engine.session()
+        relations = []
+        for kind, names in (("view", VIEWS), ("table", TABLES)):
+            for name in names:
+                description_rows = spark.sql(f"DESCRIBE TABLE EXTENDED {settings.namespace}.{name}").collect()
+                relations.append(_describe_relation(name, kind, description_rows))
+        template_descriptions = []
+        for template_name, (file_name, required, optional) in templates.QUERIES.items():
+            template_descriptions.append({
+                "name": template_name, "file": file_name, "required": list(required), "optional": list(optional),
+                "description": leading_comment_lines(os.path.join(SQL_DIR, "queries", file_name))})
+        return {
+            "namespace": settings.namespace,
+            "conventions": leading_comment_lines(os.path.join(SQL_DIR, "views.sql")),
+            "objects": relations,
+            "templates": template_descriptions,
+            "limits": {"default_rows": settings.default_rows, "max_rows": settings.max_rows,
+                       "timeout_s": settings.query_timeout_s, "max_concurrent": settings.max_concurrent_queries,
+                       "max_sql_chars": guard.MAX_SQL_CHARS,
+                       "note": "LIMIT and max_rows cap returned rows, not data scanned."},
+        }
+
+    async def get_schema() -> dict:
+        if app.state.schema is None:
+            app.state.schema = await asyncio.wait_for(asyncio.to_thread(build_schema), settings.query_timeout_s)
+        return app.state.schema
+
+    async def get_latest_data_date(deadline: float) -> date | None:
+        """Latest UTC date with heart-rate data, cached briefly. Used to resolve 'the latest day'."""
+        cache_age_s = time.monotonic() - app.state.latest_data_date_checked_at
+        if app.state.latest_data_date is not None and cache_age_s < LATEST_DATA_DATE_CACHE_S:
+            return app.state.latest_data_date
+        timeout_s = min(10.0, max(1.0, deadline - time.monotonic()))
+        try:
+            # max() on an Iceberg column is answered from file metadata, not a full scan.
+            result = await run_query_bounded(
+                f"SELECT CAST(max(event_time) AS DATE) AS latest FROM {settings.namespace}.heart_rate",
+                None, 1, timeout_s)
+        except (ApiError, EngineError) as error:
+            log.warning("latest data date unavailable: %s", error)
+            return None
+        latest_value = result["rows"][0][0] if result["rows"] else None
+        app.state.latest_data_date = date.fromisoformat(latest_value) if latest_value else None
+        app.state.latest_data_date_checked_at = time.monotonic()
+        return app.state.latest_data_date
 
     # ------------------------------------------------------------------ routes
 
@@ -170,65 +281,130 @@ def create_app(settings: Settings | None = None, engine: Engine | None = None) -
             raise ApiError("engine_unavailable", "query engine is not reachable", 503)
         try:
             version = await asyncio.wait_for(asyncio.to_thread(engine.version), settings.health_timeout_s)
-        except asyncio.TimeoutError:
+        except TimeoutError:
             raise ApiError("engine_unavailable", "query engine did not respond", 503) from None
-        return {"status": "ok", "engine": "spark-connect", "spark_version": version, "namespace": settings.namespace}
+        return {"status": "ok", "engine": "spark-connect", "spark_version": version,
+                "namespace": settings.namespace, "natural_language": llm_client is not None}
 
     @app.get("/schema")
     async def schema():
-        if app.state.schema is None:
-            app.state.schema = await asyncio.wait_for(asyncio.to_thread(build_schema), settings.timeout_s)
-        return app.state.schema
-
-    def build_schema() -> dict:
-        spark = engine.session()
-        objects = []
-        for kind, names in (("view", VIEWS), ("table", TABLES)):
-            for name in names:
-                rows = spark.sql(f"DESCRIBE TABLE EXTENDED {settings.namespace}.{name}").collect()
-                columns, description, in_columns = [], None, True
-                for r in rows:
-                    if not r.col_name or r.col_name.startswith("#"):
-                        in_columns = False
-                        continue
-                    if in_columns:
-                        columns.append({"name": r.col_name, "type": r.data_type, "description": r.comment})
-                    elif r.col_name == "Comment":
-                        description = r.data_type
-                objects.append({"name": name, "kind": kind, "description": description, "columns": columns})
-        return {
-            "namespace": settings.namespace,
-            "conventions": _leading_comments(os.path.join(SQL_DIR, "views.sql")),
-            "objects": objects,
-            "templates": [{"name": n, "file": f, "required": list(req), "optional": list(opt),
-                           "description": _leading_comments(os.path.join(SQL_DIR, "queries", f))}
-                          for n, (f, req, opt) in templates.QUERIES.items()],
-            "limits": {"default_rows": settings.default_rows, "max_rows": settings.max_rows,
-                       "timeout_s": settings.timeout_s, "max_concurrent": settings.max_concurrent,
-                       "max_sql_chars": guard.MAX_SQL_CHARS,
-                       "note": "LIMIT and max_rows cap returned rows, not data scanned."},
-        }
+        return await get_schema()
 
     @app.post("/query")
-    async def run_query(body: QueryRequest):
-        guard.validate(body.sql, catalog=catalog, namespace=namespace)
-        rows, timeout = limits(body.max_rows, body.timeout_s)
-        return await run_bounded(body.sql, None, rows, timeout)
+    async def run_sql_query(body: QueryRequest):
+        guard.validate(body.sql, catalog=catalog, namespace=schema_name)
+        row_limit, timeout_s = resolve_limits(body.max_rows, body.timeout_s)
+        return await run_query_bounded(body.sql, None, row_limit, timeout_s)
 
     @app.post("/query/template")
-    async def run_template(body: TemplateRequest):
+    async def run_template_query(body: TemplateRequest):
         if body.name not in templates.QUERIES:
             raise ApiError("unknown_template", f"unknown template {body.name!r}", 404,
                            {"available": sorted(templates.QUERIES)})
+        raw_parameters = {name: str(value) for name, value in body.params.items() if value is not None}
         try:
-            params = templates.parse_params(body.name, {k: str(v) for k, v in body.params.items() if v is not None})
-        except ValueError as exc:
-            raise ApiError("invalid_parameters", str(exc), 400) from None
-        rows, timeout = limits(body.max_rows, body.timeout_s)
-        result = await run_bounded(templates.sql_for(body.name, settings.namespace), params, rows, timeout)
+            bound_parameters = templates.parse_params(body.name, raw_parameters)
+        except ValueError as error:
+            raise ApiError("invalid_parameters", str(error), 400) from None
+        row_limit, timeout_s = resolve_limits(body.max_rows, body.timeout_s)
+        result = await run_query_bounded(templates.sql_for(body.name, settings.namespace), bound_parameters,
+                                         row_limit, timeout_s)
         return {**result, "template": body.name}
 
+    @app.post("/ask")
+    async def ask(body: AskRequest):
+        if llm_client is None:
+            raise ApiError("llm_disabled", "natural-language questions are disabled (set LLM_PROVIDER)", 503)
+        started = time.monotonic()
+        deadline = started + settings.ask_timeout_s
+        row_limit, _ = resolve_limits(body.max_rows, None)
+
+        if app.state.system_prompt is None:
+            app.state.system_prompt = nl.build_system_prompt(await get_schema())
+        today = settings.today or datetime.now(UTC).date()
+        latest_data_date = await get_latest_data_date(deadline)
+
+        plan, resolved_query, attempts, llm_latency_ms = await plan_question(
+            body.question, today, latest_data_date, deadline)
+
+        response = {
+            "status": PLAN_STATUS_TO_RESPONSE_STATUS[plan.status],
+            "question": body.question,
+            "plan": nl.describe_resolved_query(resolved_query),
+            "sql": resolved_query.sql if resolved_query else None,
+            "assumptions": plan.assumptions,
+            "message": plan.message,
+            "result": None,
+            "context": {"today": today.isoformat(),
+                        "latest_data_date": latest_data_date.isoformat() if latest_data_date else None},
+            "llm": {"provider": llm_client.provider, "model": llm_client.model,
+                    "attempts": attempts, "latency_ms": llm_latency_ms},
+        }
+        if resolved_query is None:
+            return response
+
+        remaining_s = deadline - time.monotonic()
+        if remaining_s <= 0:
+            raise ApiError("timeout", "the question deadline passed before the query could run", 504)
+        response["result"] = await run_query_bounded(
+            resolved_query.sql, resolved_query.arguments, row_limit, min(remaining_s, settings.max_query_timeout_s))
+        return response
+
+    async def plan_question(question: str, today: date, latest_data_date: date | None,
+                            deadline: float) -> tuple[nl.QueryPlan, nl.ResolvedQuery | None, int, int]:
+        """Ask the model for a plan; on an unusable plan, give it one bounded chance to repair it."""
+        maximum_attempts = 1 + settings.plan_repair_attempts
+        feedback = None
+        llm_latency_ms = 0
+        last_problem: nl.PlanError | None = None
+        for attempt in range(1, maximum_attempts + 1):
+            user_message = nl.build_user_message(question, today, latest_data_date, feedback)
+            call_started = time.monotonic()
+            raw_output = await generate_plan_bounded(user_message, deadline)
+            llm_latency_ms += round((time.monotonic() - call_started) * 1000)
+            try:
+                plan = nl.parse_plan(raw_output)
+                resolved_query = nl.resolve_plan(plan, settings.namespace) if plan.status == "query" else None
+                return plan, resolved_query, attempt, llm_latency_ms
+            except nl.PlanError as problem:
+                log.info("plan rejected attempt=%d code=%s", attempt, problem.code)
+                last_problem = problem
+                feedback = problem.feedback
+        raise ApiError(last_problem.code, last_problem.message, 422, {**last_problem.details, "attempts": maximum_attempts})
+
     return app
+
+
+def _release_slot(slots: asyncio.Semaphore, finished_worker: asyncio.Future) -> None:
+    slots.release()
+    if not finished_worker.cancelled():
+        finished_worker.exception()  # mark the exception as retrieved (it was raised to the caller already)
+
+
+async def _wait_briefly(worker: asyncio.Future, seconds: float) -> bool:
+    """Whether the worker finished within `seconds` (with a result or the expected cancellation error)."""
+    try:
+        await asyncio.wait_for(asyncio.shield(worker), seconds)
+    except TimeoutError:
+        return False
+    except Exception:  # noqa: BLE001 - after an interrupt, a cancellation error is the expected outcome
+        return True
+    return True
+
+
+def _describe_relation(name: str, kind: str, description_rows: list) -> dict:
+    """Columns (name, type, comment) and the relation comment from DESCRIBE TABLE EXTENDED output."""
+    columns, relation_comment, reading_columns = [], None, True
+    for description_row in description_rows:
+        if not description_row.col_name or description_row.col_name.startswith("#"):
+            reading_columns = False  # the column list ends at the first blank or '#' section row
+            continue
+        if reading_columns:
+            columns.append({"name": description_row.col_name, "type": description_row.data_type,
+                            "description": description_row.comment})
+        elif description_row.col_name == "Comment":
+            relation_comment = description_row.data_type
+    return {"name": name, "kind": kind, "description": relation_comment, "columns": columns}
 
 
 app = create_app()  # no I/O at import: the Spark Connect session is created on first use

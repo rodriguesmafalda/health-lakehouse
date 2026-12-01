@@ -13,7 +13,7 @@ import socket
 import threading
 import time
 from dataclasses import dataclass
-from datetime import date, datetime, timezone
+from datetime import UTC, date, datetime
 from decimal import Decimal
 from urllib.parse import urlparse
 
@@ -21,6 +21,8 @@ log = logging.getLogger("api.engine")
 
 
 class EngineError(Exception):
+    """A failed query: machine-readable `code`, human `message`, and the HTTP `status` to return."""
+
     def __init__(self, code: str, message: str, status: int):
         super().__init__(message)
         self.code, self.message, self.status = code, message, status
@@ -33,13 +35,14 @@ class Result:
     truncated: bool
 
 
-_INTERNAL = re.compile(r"sc://\S+|\b\d{1,3}(\.\d{1,3}){3}(:\d+)?\b|\b[\w.-]+:\d{2,5}\b")
+# Spark Connect URLs, IPv4 addresses (with optional port) and host:port pairs.
+_CONNECTION_DETAILS = re.compile(r"sc://\S+|\b\d{1,3}(\.\d{1,3}){3}(:\d+)?\b|\b[\w.-]+:\d{2,5}\b")
 
 
 def sanitize(message: str) -> str:
     """First line of an engine error, without connection details, bounded in length."""
-    first = (message or "").strip().splitlines()[0] if message else "query failed"
-    return _INTERNAL.sub("<internal>", first)[:300]
+    first_line = (message or "").strip().splitlines()[0] if message else "query failed"
+    return _CONNECTION_DETAILS.sub("<internal>", first_line)[:300]
 
 
 def to_json_value(value):
@@ -52,14 +55,22 @@ def to_json_value(value):
         return str(value) if value.is_finite() else None
     if isinstance(value, datetime):
         if value.tzinfo is not None:
-            value = value.astimezone(timezone.utc).replace(tzinfo=None)
+            value = value.astimezone(UTC).replace(tzinfo=None)
         return value.strftime("%Y-%m-%dT%H:%M:%S.%fZ")  # the API process runs with TZ=UTC
     if isinstance(value, date):
         return value.isoformat()
     raise EngineError("unsupported_result_type", f"unsupported value type {type(value).__name__}", 400)
 
 
+_CANCELLED_MARKERS = ("OPERATION_CANCELED", "INTERRUPTED", "cancelled", "canceled")
+_UNAVAILABLE_MARKERS = ("UNAVAILABLE", "Connection refused", "SESSION_NOT_FOUND", "SESSION_CLOSED",
+                        "SESSION_CHANGED", "NO_ACTIVE_SESSION", "INVALID_HANDLE",
+                        "Failed to connect", "Socket closed")
+
+
 class Engine:
+    """Lazily created Spark Connect session, shared by all requests."""
+
     def __init__(self, remote: str, namespace: str, connect_timeout: float = 3.0):
         self.remote, self.namespace, self.connect_timeout = remote, namespace, connect_timeout
         parsed = urlparse(remote.replace("sc://", "http://", 1))
@@ -136,13 +147,13 @@ class Engine:
         spark.addTag(tag)  # thread-local: applies to operations started by this thread only
         try:
             df = spark.sql(sql, args=args or None)
-            unsupported = [f.name for f in df.schema.fields
-                           if isinstance(f.dataType, (T.ArrayType, T.MapType, T.StructType, T.BinaryType))]
+            non_scalar_types = (T.ArrayType, T.MapType, T.StructType, T.BinaryType)
+            unsupported = [field.name for field in df.schema.fields if isinstance(field.dataType, non_scalar_types)]
             if unsupported:
                 raise EngineError("unsupported_result_type",
                                   f"columns {unsupported} have array/map/struct/binary types: select scalar columns", 400)
             rows = df.limit(max_rows + 1).collect()
-            columns = [{"name": f.name, "type": f.dataType.simpleString()} for f in df.schema.fields]
+            columns = [{"name": field.name, "type": field.dataType.simpleString()} for field in df.schema.fields]
         except EngineError:
             raise
         except Exception as exc:  # noqa: BLE001 - translated into a structured error
@@ -150,16 +161,16 @@ class Engine:
         finally:
             spark.removeTag(tag)
         truncated = len(rows) > max_rows
-        return Result(columns, [[to_json_value(v) for v in row] for row in rows[:max_rows]], truncated)
+        json_rows = [[to_json_value(value) for value in row] for row in rows[:max_rows]]
+        return Result(columns, json_rows, truncated)
 
     def _translate(self, exc: Exception) -> EngineError:
+        """Map a Spark Connect exception to a structured error (by message markers)."""
         text = str(exc)
         name = type(exc).__name__
-        if any(s in text for s in ("OPERATION_CANCELED", "INTERRUPTED", "cancelled", "canceled")):
+        if any(marker in text for marker in _CANCELLED_MARKERS):
             return EngineError("cancelled", "query was cancelled", 499)
-        if any(s in text for s in ("UNAVAILABLE", "Connection refused", "SESSION_NOT_FOUND", "SESSION_CLOSED",
-                                   "SESSION_CHANGED", "NO_ACTIVE_SESSION", "INVALID_HANDLE",
-                                   "Failed to connect", "Socket closed")):
+        if any(marker in text for marker in _UNAVAILABLE_MARKERS):
             self.reset()  # the next request opens a new session
             return EngineError("engine_unavailable", "query engine is not reachable", 503)
         if name in ("AnalysisException", "ParseException") or "AnalysisException" in text:
