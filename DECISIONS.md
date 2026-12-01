@@ -223,6 +223,75 @@ topic setup, contract round trip, per-partition ordering, republish identity, ba
 broker rejection, unreachable broker, live pacing with SIGTERM. Not tested: broker-side
 idempotent dedupe (needs fault injection).
 
+## Step 4: Spark ingestion (2026-12-01)
+
+Details are in README "Ingestion".
+
+**D34. One query per metric, independent checkpoints, native SQL only.** Three queries in one
+local-mode session. A failure in any query stops the others and exits 1 (Compose restarts
+it). No UDFs, no state store, no watermark: deduplication lives in the table.
+
+**D35. Validation is a single ordered CASE: one reason per row, never a batch failure.**
+It covers the Step 1 contract plus: missing key, ambiguous (duplicated) headers, unsupported
+schema version, invalid delivery metadata, key/payload mismatch, zone-less or non-ISO
+timestamps, and positive interval lengths. Rejections are logged by reason with Kafka
+coordinates, with no quarantine table. Trade-off: an unknown `schema_version` is dropped and
+logged, not fatal.
+
+**D36. Identity is verified on the normalised instant.** The expected uuid5 is computed over
+the parsed timestamp in canonical format, so equivalent representations share one identity
+(tested). Validating the raw string would not enforce a canonical format. This identity
+check is what makes adding start-time conditions to the MERGE safe.
+
+**D37. Dedupe by first (partition, offset), classify against immutable payload only.**
+Metadata is excluded from the comparison, and the first copy's metadata is kept. An extra
+pruned lookup join distinguishes stored duplicates from stored conflicts. Measured cost:
+about 11% of batch time.
+
+**D38. MERGE with touched-day literal predicates.** Measured: `event_id` alone and
+`+ start equality` read the whole table (the insert-only MERGE plans an anti-join plus
+append, with no runtime filtering). Day literals read 6 of 127 files (1 day) and were 7–9×
+faster. Bounded fallback: more than 31 days becomes one min..max range.
+
+**D39. Guarantee wording.** At most one row per `event_id`, first write wins, single writer
+per table. Iceberg's optimistic concurrency does not enforce key uniqueness, and Kafka is
+read at least once. Not end-to-end exactly-once.
+
+**D40. Shutdown: parallel `stop()` cancels in-flight batches (replay-safe), bounded by
+`stopTimeout` 30 s, within a 75 s grace period.** Python is PID 1 (`python3 ingest.py`), so
+SIGTERM reaches the handler. Not relied upon: `isTriggerActive=false` (another trigger can
+start right after).
+
+**D41. Infrastructure fixes found by ingestion** (local-development configuration only):
+- REST catalog SQLite: with the default pool of 2 JDBC connections, concurrent commits (3
+  queries) failed with `SQLITE_BUSY` / `SQLITE_BUSY_SNAPSHOT`, surfacing as HTTP 500 /
+  `CommitStateUnknownException`. WAL + `busy_timeout` alone did not help (busy snapshot).
+  Fix: `CATALOG_CLIENTS=1` serialises catalog writes. More evidence that the fixture is not a
+  production catalog (D3).
+- SeaweedFS: `-volume.max=0` derives volume slots from free disk / volume size, so on a 92%
+  full VM disk it had 6 slots, ran out, and writes hung (client read timeout). Fix: 64 MB
+  volumes and `-volume.max=100`.
+- Generator partitioner set to `murmur2_random`: librdkafka's default (`consistent_random`,
+  CRC32) maps keys to partitions differently from Java clients (murmur2). The D12 ordering
+  assumption requires every producer to use the same mapping.
+
+**D42. Tests: 14 validation (in-memory) + 13 end-to-end** (private topics and namespace,
+bounded timeouts). The commit-before-checkpoint test is a controlled simulation: deleting the
+last `commits/N` entry makes an already-committed batch look unfinished, and Spark re-executes
+batch N from its logged offsets. It does not inject a crash inside `foreachBatch`. That
+(failing right after a successful MERGE, before returning) is planned for the reliability
+deep dive.
+
+## Storage deep-dive backlog (observations to preserve)
+
+- Small files: each streaming commit writes about 4 files per touched day partition (writes
+  rebalanced over `spark.sql.shuffle.partitions=4`), even for 20 rows. The 30-day medium table
+  had 127 files for 2.2M rows (about 60 MB).
+- Late events add files to old partitions.
+- Declared sort order vs physical layout: not yet measured (D14).
+- Pruning metrics are planning-level (files and bytes selected, rows returned). Actual storage
+  I/O is not visible in the Spark plan.
+
 ## Pre-submission checklist
 
 - [ ] Verify the literature references in README "Parameters and sources" (cited from memory
@@ -231,6 +300,15 @@ idempotent dedupe (needs fault injection).
       experiment: naive mean HR 85.4 bpm vs minute-bucketed 74.8 bpm (small profile, seed 42,
       end date 2026-10-26). Re-measure on the lake in Step 5 (Q5).
 - [ ] Re-run the measured numbers (profiles, resources) after the final changes.
+- [ ] Docker VM disk on the dev machine is 92% full (about 26 GB of reclaimable images). Unrelated to
+      the project, but it triggered the SeaweedFS volume issue (D41). Reviewers need a few GB free.
+- [ ] Final verification on a clean, project-specific deployment (`docker compose down -v`, then
+      `docker compose up`), only with approval to delete the volumes. Existing dev topics hold
+      records produced before the partitioner change (D41), so their key-to-partition mapping
+      is mixed. Do not delete unrelated Docker resources.
+- [ ] Avoid further large benchmarks until the Docker VM disk issue is resolved.
+- [ ] Benchmark leftovers: `bench.*`/`benchm.*` topics and `lake.bench`/`lake.benchm` tables.
+      Remove them, or reset with `docker compose down -v`, before the final run.
 
 ## AI corrections
 
@@ -258,3 +336,11 @@ idempotent dedupe (needs fault injection).
 | Buffer bounds | Bounded the buffer by message count only | Human: added a memory bound (`queue.buffering.max.kbytes`) (D30). |
 | Ordering | Described per-user ordering without stating its topic-partition scope | Human: documented, and the test asserts nothing across topics (D27). |
 | Live logging | Logged progress only after a publish, so live mode was silent between bursty uploads | Self-caught in the end-to-end run. Progress is now logged while waiting. |
+| Identity check | Proposed uuid5 over the raw timestamp string as "enforcing canonical format" | Human: it does not. Normalise first, and test equivalent representations (D36). |
+| MERGE guarantees | Implied MERGE guards uniqueness under concurrent writers | Human: Iceberg does not enforce key uniqueness. Single-writer assumption made explicit (D39). |
+| Pruning | Assumed the most restrictive condition is fastest | Human: measure it. Measured, and also found that start equality alone prunes nothing (D38). |
+| Shutdown | Proposed waiting for `isTriggerActive=false` | Human: does not prevent a new batch. Switched to bounded parallel stop, replay-safe (D40). |
+| Schema init | Relied on `CREATE TABLE IF NOT EXISTS` | Human: it does not migrate. Added `ALTER TABLE ADD COLUMNS` plus a test. |
+| Spark driver | Ran ingestion via `spark-submit` | Self-caught in tests: SIGTERM went to the JVM and the Python handler never ran. Python is now PID 1 (D40). |
+| Regex | Used `\d` inside Spark SQL string literals | Self-caught: SQL literals process escapes. Uses character classes. |
+| Scan metrics | Plan walker missed AQE `LogicalQueryStage`/`EmptyRelation` and reported zeros | Self-caught in the pruning test. Fixed and verified. |

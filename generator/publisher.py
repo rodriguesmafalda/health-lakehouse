@@ -33,6 +33,7 @@ def producer_config(bootstrap: str, **overrides) -> dict:
     config = {
         "bootstrap.servers": bootstrap,
         "client.id": "health-generator",
+        "partitioner": "murmur2_random",      # same key->partition mapping as Java clients (Spark, kafka-console)
         "acks": "all",                         # with replication factor 1: confirmed by the only broker
         "enable.idempotence": True,            # broker drops duplicates from the producer's own retries
         "delivery.timeout.ms": 120_000,        # upper bound for retrying one message

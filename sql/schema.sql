@@ -6,6 +6,9 @@
 --     Local time = UTC + utc_offset_minutes (offset in effect when the event was recorded).
 --   * Intervals are half-open: [start, end).
 --   * event_id = uuid5(namespace, '<metric>|<user_id>|<start time ISO-8601 UTC, microseconds>').
+--   * Delivery metadata (simulated_delivery_at, published_at, ingested_at) is not part of the
+--     immutable event and is excluded from conflict comparison. Existing tables get these
+--     columns via ALTER TABLE in ingestion (CREATE TABLE IF NOT EXISTS does not migrate).
 --   * Columns are nullable at the table level. Required fields are enforced by ingestion
 --     validation (see README). Rejected rows are dropped and counted, never stored.
 --   * The declared sort order is a write-time request, not a guarantee about file layout.
@@ -21,7 +24,9 @@ CREATE TABLE IF NOT EXISTS lake.health.heart_rate (
   utc_offset_minutes  SMALLINT  COMMENT 'local UTC offset when recorded, -720..840',
   bpm                 SMALLINT  COMMENT 'beats per minute, 25..250',
   activity_context    STRING    COMMENT 'device label: sleep | rest | walk | workout',
-  ingested_at         TIMESTAMP COMMENT 'set by ingestion (UTC)'
+  simulated_delivery_at TIMESTAMP COMMENT 'delivery metadata: simulated device upload time (Kafka header), first accepted copy',
+  published_at        TIMESTAMP COMMENT 'delivery metadata: producer-side Kafka record timestamp, first accepted copy',
+  ingested_at         TIMESTAMP COMMENT 'start of the ingestion micro-batch that inserted the row (UTC)'
 ) USING iceberg
 PARTITIONED BY (days(event_time))
 TBLPROPERTIES ('format-version' = '2');
@@ -37,7 +42,9 @@ CREATE TABLE IF NOT EXISTS lake.health.steps (
   interval_end        TIMESTAMP COMMENT 'exclusive (UTC), 0 < length <= 10 minutes',
   utc_offset_minutes  SMALLINT  COMMENT 'local UTC offset at interval_start, -720..840',
   step_count          INT       COMMENT 'steps in [interval_start, interval_end), >= 0',
-  ingested_at         TIMESTAMP COMMENT 'set by ingestion (UTC)'
+  simulated_delivery_at TIMESTAMP COMMENT 'delivery metadata: simulated device upload time (Kafka header), first accepted copy',
+  published_at        TIMESTAMP COMMENT 'delivery metadata: producer-side Kafka record timestamp, first accepted copy',
+  ingested_at         TIMESTAMP COMMENT 'start of the ingestion micro-batch that inserted the row (UTC)'
 ) USING iceberg
 PARTITIONED BY (days(interval_start))
 TBLPROPERTIES ('format-version' = '2');
@@ -54,7 +61,9 @@ CREATE TABLE IF NOT EXISTS lake.health.sleep_stages (
   stage_end           TIMESTAMP COMMENT 'exclusive (UTC), 0 < length <= 4 hours',
   utc_offset_minutes  SMALLINT  COMMENT 'local UTC offset at stage_start, -720..840',
   stage               STRING    COMMENT 'wake | n1 | n2 | n3 | rem',
-  ingested_at         TIMESTAMP COMMENT 'set by ingestion (UTC)'
+  simulated_delivery_at TIMESTAMP COMMENT 'delivery metadata: simulated device upload time (Kafka header), first accepted copy',
+  published_at        TIMESTAMP COMMENT 'delivery metadata: producer-side Kafka record timestamp, first accepted copy',
+  ingested_at         TIMESTAMP COMMENT 'start of the ingestion micro-batch that inserted the row (UTC)'
 ) USING iceberg
 PARTITIONED BY (months(stage_start))
 TBLPROPERTIES ('format-version' = '2');

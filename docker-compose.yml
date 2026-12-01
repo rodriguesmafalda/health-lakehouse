@@ -88,7 +88,9 @@ services:
   seaweedfs:
     image: chrislusf/seaweedfs:4.53
     # -ip: stable advertised address across restarts; -ip.bind: also listen on localhost for the healthcheck.
-    command: server -ip=seaweedfs -ip.bind=0.0.0.0 -dir=/data -s3 -s3.port=8333 -master.volumeSizeLimitMB=1024 -volume.max=0
+    # Small volumes + explicit slot count: with -volume.max=0 SeaweedFS derives the slot count from
+    # free disk / volume size, and on a nearly full disk it ran out of writable volumes (writes hung).
+    command: server -ip=seaweedfs -ip.bind=0.0.0.0 -dir=/data -s3 -s3.port=8333 -master.volumeSizeLimitMB=64 -volume.max=100
     volumes:
       - seaweedfs-data:/data
     healthcheck:
@@ -120,7 +122,11 @@ services:
     environment:
       <<: *s3-env
       JAVA_TOOL_OPTIONS: -Xmx256m
-      CATALOG_URI: jdbc:sqlite:/home/iceberg/iceberg_catalog.db
+      # SQLite allows one writer. With the default pool of 2 JDBC connections, concurrent commits
+      # (one per streaming query) failed with SQLITE_BUSY / SQLITE_BUSY_SNAPSHOT, surfacing as
+      # HTTP 500 / CommitStateUnknownException. One connection serialises catalog writes.
+      CATALOG_URI: jdbc:sqlite:/home/iceberg/iceberg_catalog.db?busy_timeout=30000
+      CATALOG_CLIENTS: 1
       CATALOG_WAREHOUSE: s3://warehouse/
       CATALOG_IO__IMPL: org.apache.iceberg.aws.s3.S3FileIO
       CATALOG_S3_ENDPOINT: http://seaweedfs:8333
@@ -133,9 +139,49 @@ services:
       interval: 5s
       retries: 20
 
+  # Spark Structured Streaming ingestion: one query per metric, Kafka -> Iceberg.
+  ingestion:
+    build: &spark-build
+      context: .
+      dockerfile: spark/Dockerfile
+    depends_on:
+      kafka-init:
+        condition: service_completed_successfully
+      iceberg-rest:
+        condition: service_healthy
+    environment:
+      <<: *s3-env
+      KAFKA_BOOTSTRAP: kafka:9092
+      INGEST_TRIGGER: 30 seconds
+      INGEST_MAX_OFFSETS: 100000
+      PYSPARK_SUBMIT_ARGS: --driver-memory 1536m pyspark-shell
+    volumes:
+      - spark-checkpoints:/checkpoints
+    # Python is PID 1 and launches the Spark JVM as a child, so SIGTERM reaches the Python
+    # handler. With spark-submit as PID 1 the JVM gets the signal and the handler never runs.
+    entrypoint: ["python3", "/opt/app/ingestion/ingest.py"]
+    restart: on-failure       # resumes from checkpoints after a failed query
+    stop_grace_period: 75s    # parallel query stop is bounded by spark.sql.streaming.stopTimeout (30 s)
+
+  # Ingestion tests against the running Kafka and catalog (private topics and namespaces).
+  ingestion-test:
+    build: *spark-build
+    profiles: ["test"]
+    depends_on:
+      kafka-init:
+        condition: service_completed_successfully
+      iceberg-rest:
+        condition: service_healthy
+    environment:
+      <<: *s3-env
+      KAFKA_BOOTSTRAP: kafka:9092
+    working_dir: /opt/app/ingestion
+    entrypoint: ["python3", "-m", "pytest"]
+    command: ["-v"]
+
   # Step 0 compatibility smoke test. Run via scripts/smoke.sh.
   smoke:
-    build: ./spark
+    build: *spark-build
     profiles: ["smoke"]
     depends_on:
       kafka:

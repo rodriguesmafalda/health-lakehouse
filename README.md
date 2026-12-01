@@ -4,7 +4,7 @@ AI-queryable health data system: synthetic wearable events → Kafka → Spark S
 Streaming → Iceberg (Parquet) on S3-compatible storage → Spark SQL.
 
 > Work in progress: stack compatibility (Step 0), data model (Step 1), generator (Step 2),
-> Kafka publishing (Step 3). Architecture,
+> Kafka publishing (Step 3), Spark ingestion (Step 4). Architecture,
 > decisions and trade-offs are documented here as components land; see [DECISIONS.md](DECISIONS.md).
 
 ## Data model
@@ -35,7 +35,8 @@ Every query is time-bounded, and most are per user. Questions are asked in the u
 | `steps` | count over an interval | `interval_start`, `interval_end` | `step_count` (0 allowed) |
 | `sleep_stages` | one contiguous stage within a sleep session | `stage_start`, `stage_end`, `session_id` | `stage` (`wake`/`n1`/`n2`/`n3`/`rem`) |
 
-All tables also carry `event_id`, `user_id`, `utc_offset_minutes` and `ingested_at`.
+All tables also carry `event_id`, `user_id` and `utc_offset_minutes`, plus delivery metadata kept
+outside the immutable event: `simulated_delivery_at`, `published_at` and `ingested_at` (see "Ingestion").
 
 ### Time semantics
 
@@ -367,10 +368,171 @@ The rate is bound by generation (the generator alone does about 55k events/s), n
 generator about 110 MiB, Kafka about 600–700 MiB (512 MiB heap). Kafka disk after both
 backfills: 220 MB (lz4).
 
+## Ingestion
+
+[ingestion/ingest.py](ingestion/ingest.py) is Spark Structured Streaming in local mode. It runs
+three independent queries (`ingest_heart_rate`, `ingest_steps`, `ingest_sleep_stages`), one per
+topic and table, each with its own checkpoint under `/checkpoints/ingest/<metric>`. It uses native
+Spark SQL only: no Python UDFs, no state store, no watermark.
+
+```bash
+docker compose up -d ingestion                         # 30 s trigger, resumes from checkpoints
+docker compose --profile test run --rm ingestion-test  # 14 validation + 13 end-to-end tests
+```
+
+| Setting (env) | Default | Meaning |
+|---|---|---|
+| `INGEST_TRIGGER` | `30 seconds` | Processing-time trigger, or `availableNow` (catch up, then exit) |
+| `INGEST_MAX_OFFSETS` | 100000 | `maxOffsetsPerTrigger`: micro-batch size bound per query |
+| `INGEST_MERGE_CONDITION` | `id_time_days` | MERGE condition (for experiments): `id`, `id_time`, `id_time_days` |
+| `INGEST_TOPIC_PREFIX`, `INGEST_NAMESPACE`, `INGEST_CHECKPOINT_ROOT` | `health.`, `lake.health`, `/checkpoints/ingest` | Isolation for tests and benchmarks |
+
+Source options: `startingOffsets=earliest` (applies only to a new checkpoint),
+`includeHeaders=true`, `failOnDataLoss=true`, and bounded Kafka admin timeouts. Tables are
+created from [sql/schema.sql](sql/schema.sql) at startup. Missing metadata columns are added
+to existing tables with `ALTER TABLE ... ADD COLUMNS`, because `CREATE TABLE IF NOT EXISTS`
+does not migrate.
+
+### Per micro-batch
+
+1. **Parse and validate.** Kafka key, value, headers, partition, offset and timestamp are
+   extracted, and the value is parsed with an explicit schema. Each row gets at most one
+   rejection reason, checked in this order:
+
+   | Reason | Rule |
+   |---|---|
+   | `malformed_json` | Value is not valid JSON |
+   | `missing_key` | Kafka key missing or empty |
+   | `ambiguous_header` | A required header appears more than once |
+   | `unsupported_schema_version` | `schema_version` header missing, null or not `1` |
+   | `invalid_metadata` | `simulated_delivery_at` header missing or unparseable |
+   | `missing_field` | A required field is missing, or has the wrong JSON type |
+   | `invalid_timestamp` | Not ISO-8601 with an explicit zone, at most microsecond precision |
+   | `key_mismatch` | Kafka key differs from the payload `user_id` |
+   | `invalid_event_id` | `event_id` is not a UUID |
+   | `identity_mismatch` | `event_id` is not the expected uuid5 |
+   | `invalid_offset` | `utc_offset_minutes` out of range or not a multiple of 15 |
+   | `invalid_value` | Fails a Step 1 value rule. Intervals must have positive length within the maximum. Steps intervals must not cross local midnight. |
+
+   - **Identity is checked on a normalised timestamp.** The expected id is uuid5 over the
+     parsed instant formatted canonically (`yyyy-MM-dd'T'HH:mm:ss.SSSSSS'Z'`, UTC), not over the
+     raw string. Equivalent representations (`...08:00:00Z`, `...09:00:00+01:00`) map to one
+     identity and deduplicate. Zone-less strings are rejected as ambiguous.
+   - Spark 4 runs with ANSI mode on, so every conversion uses `try_*` functions, and bad data
+     can never fail a batch. Malformed JSON is detected with `try_parse_json`, because
+     `from_json` returns a struct of nulls rather than NULL.
+   - Rejections are logged per reason with a count and up to 3 Kafka positions
+     (`topic/partition/offset`), never payloads. Rows are dropped, with no quarantine table.
+     A new `schema_version` is rejected and logged rather than stopping the pipeline. That is
+     a trade-off: those events are not stored until ingestion supports the version.
+2. **Deduplicate within the batch.** Keep the first copy per `event_id` by
+   `(partition, offset)`. Its payload *and* its delivery metadata are kept. Copies with the
+   same immutable payload count as duplicates. Copies with a different payload count as
+   conflicts. Metadata (`simulated_delivery_at`, `published_at`, `ingested_at`) is excluded
+   from the comparison.
+3. **Look up already-stored ids.** One join, pruned to the touched days, counts stored
+   duplicates vs stored conflicts.
+4. **Insert-only MERGE.**
+   `ON t.event_id = s.event_id AND t.<start> = s.<start> AND <touched-day ranges on t.<start>>`
+   `WHEN NOT MATCHED THEN INSERT`. Stored rows are never updated, so the first write wins.
+   `ingested_at` is one timestamp per batch, set in Python as a literal, because
+   `current_timestamp()` would differ between the batch's Spark jobs. More than 31 touched
+   days fall back to a single min..max range, which keeps the SQL bounded.
+
+The parsed batch is persisted once and unpersisted in a `finally` block, including on failure.
+Each batch logs one line: Kafka rows, rejected by reason, valid, unique, in-batch
+duplicates and conflicts, already-stored duplicates and conflicts, inserted, touched days,
+pipeline latency (median and maximum of `ingested_at − published_at`), maximum simulated
+device delay, Iceberg scan metrics for the lookup and the MERGE, and seconds per phase. Every
+30 s each query also logs `lastProgress` (rows/s, trigger time, `maxOffsetsBehindLatest`).
+
+### Guarantees and their limits
+
+- **At most one row per `event_id`, first write wins (payload and metadata).** This holds
+  given deterministic event ids, a single writer per table, and the in-batch ordering
+  assumption (D12). Kafka is read at least once. **This is not end-to-end exactly-once.**
+- **Single writer per table.** Iceberg gives atomic snapshot commits with optimistic
+  concurrency, but **no primary-key uniqueness**. An insert-only MERGE becomes an anti-join
+  plus an append, and two concurrent writers could both append the same id. One query per
+  table is the only writer.
+- **Replays are harmless.** A fresh checkpoint re-reads everything still in Kafka and inserts
+  nothing. A batch whose Iceberg commit succeeded but whose checkpoint commit did not is
+  replayed from the logged offsets and inserts nothing. This was verified with a **controlled
+  simulation**: the last `commits/N` checkpoint entry is deleted, not an injected process crash.
+  `CommitStateUnknownException` (commit outcome unknown) is safe for the same reason.
+- **Conflicts are detected, not resolved.** A later payload under a stored id is counted and
+  logged, and the stored version stays. Corrections are out of scope.
+- **Retention.** If ingestion is down longer than Kafka retention (7 days), unread messages
+  are deleted and `failOnDataLoss=true` fails the query. **Resetting the checkpoint does not
+  recover the missing data.** It only skips past the gap. Recovery needs a replay from another
+  source (here, re-running the deterministic generator for those dates).
+- **Late and historical events** are accepted at any lateness, with no watermark. Lateness
+  only costs small files in old partitions (storage deep dive).
+
+### Local-development trade-offs found during ingestion
+
+- **Iceberg REST fixture on SQLite:** SQLite allows one writer. With the fixture's default pool
+  of 2 JDBC connections, three queries committing concurrently failed with `SQLITE_BUSY` /
+  `SQLITE_BUSY_SNAPSHOT` (HTTP 500, `CommitStateUnknownException`). The workaround is
+  `CATALOG_CLIENTS=1`, which serialises all catalog database access. That is acceptable for one
+  local process, and it is one more reason the fixture is not a production catalog.
+- **SeaweedFS volume slots** are derived from free disk unless set explicitly. On a nearly full
+  disk, writes hung, so the volume size and count are now fixed (64 MB, 100 volumes).
+- **Small files:** each commit writes about 4 files per touched day partition (see the storage
+  deep dive).
+
+### Failure handling and shutdown
+
+- **A failing query** (an exception in a batch, Kafka unreachable after the bounded admin
+  timeout, catalog or storage errors) makes `run()` stop the other queries and exit 1.
+  Compose `restart: on-failure` restarts the process, which resumes from the checkpoints.
+- **SIGTERM** stops all three queries in parallel. A batch in flight is **cancelled, not
+  drained**. It was not checkpointed, so it replays after restart, and the MERGE makes that
+  harmless. Waiting for `isTriggerActive=false` would not prevent another trigger from
+  starting, so the design does not rely on it. Each stop is bounded by
+  `spark.sql.streaming.stopTimeout` (30 s), within the 75 s `stop_grace_period`. Measured
+  stops took 0.0–0.1 s.
+- **Python is PID 1.** The container runs `python3 ingest.py`, and PySpark launches the JVM
+  as a child. With `spark-submit` as PID 1, SIGTERM reached the JVM, the Python handler never
+  ran, and Python's stderr was merged into the JVM's stdout.
+
+### Measured (arm64 laptop, Podman, Docker VM 7.7 GB / 4 CPU)
+
+| Run | Kafka rows | Inserted | Query time | Rate | Notes |
+|---|---|---|---|---|---|
+| small ×2 (re-published) | 258,280 | 128,538 | 25 s | ~10k rows/s | Exactly the generator's unique events, 0 rejected, 0 conflicts |
+| medium | 2,637,526 | 2,624,141 | 101 s | ~26k rows/s | 28 batches, inserted = records − 13,385 duplicate uploads |
+| live catch-up (history published 3×) | 361,819 | 126,773 | | | 235,046 duplicates absorbed (81,479 in-batch, 153,567 already stored), 0 conflicts, lag 0 afterwards |
+
+Medium batches (100k offsets) took about 4.3 s on average and 15 s at most. Time split:
+read + validate 45%, dedupe statistics 14%, **lookup 11%**, MERGE 24%. The lookup is the price
+of telling stored duplicates from conflicts. Peak memory: ingestion 2.1 GB (1.5 GB driver
+heap), Kafka 0.7 GB, catalog 0.2 GB, SeaweedFS 0.2 GB.
+
+**MERGE condition vs scan** (replay of 20,000 existing rows into the 30-day medium table:
+127 files, 2.22M rows. Files and bytes are *selected at planning*, rows are *returned by
+the scan*. Bytes actually read from storage are not visible in the plan).
+
+| Replay batch | Condition | Files | Selected MB | Rows read | Best time |
+|---|---|---|---|---|---|
+| 1 day | `event_id` | 127 | 59.6 | 2,221,179 | 3.35 s |
+| 1 day | + `start` equality | 127 | 59.6 | 2,221,179 | 2.66 s |
+| 1 day | + touched-day literals | 6 | 1.9 | 70,196 | 0.37 s |
+| 3 scattered days | `event_id` | 127 | 59.6 | 2,221,179 | 2.58 s |
+| 3 scattered days | + `start` equality | 127 | 59.6 | 2,221,179 | 2.57 s |
+| 3 scattered days | + touched-day literals | 14 | 5.9 | 218,996 | 0.54 s |
+
+Start-time equality alone prunes nothing. The insert-only MERGE plans an anti-join plus an
+append, with no runtime filters, so only literal predicates on the target reach Iceberg's
+planner. The touched-day literals cut files read about 10–20× here. Whether that holds for
+other layouts belongs to the storage deep dive (the table already shows about 4 files per
+day per commit).
+
 ## Prerequisites
 
 - Docker with Compose v2 (amd64 or arm64).
-- At least 6 GB of memory allocated to Docker.
+- At least 6 GB of memory allocated to Docker (measured peak: ingestion about 2.1 GB, Kafka about 0.7 GB).
+- A few GB of free disk in the Docker VM.
 - Internet access on first build (images + pinned JARs from Maven Central).
 
 ## Stack compatibility smoke test

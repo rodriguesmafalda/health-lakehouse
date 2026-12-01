@@ -1,0 +1,122 @@
+"""Validation contract and in-batch dedupe on in-memory DataFrames (no Kafka, no Iceberg)."""
+
+import json
+import uuid
+from datetime import timedelta
+
+import pytest
+from conftest import GENERATOR_NAMESPACE, T0, event, iso, kafka_frame, message
+
+import ingest
+
+
+def reasons(spark, metric, messages):
+    df = ingest.parse_and_validate(kafka_frame(spark, messages), metric)
+    return [r._reason for r in df.orderBy("offset").collect()]
+
+
+@pytest.mark.parametrize("metric", ingest.METRICS)
+def test_valid_events_pass(spark, metric):
+    assert reasons(spark, metric, [message(event(metric))]) == [None]
+
+
+def test_sql_uuid5_matches_python_and_generator(spark):
+    names = ["heart_rate|user-0004|2026-10-20T14:15:22.839000Z", "steps|u|2026-01-01T00:00:00.000000Z", "x|ü|é"]
+    for name in names:
+        got = spark.sql(f"SELECT {ingest.uuid5_sql(repr(name))} AS id").first().id
+        assert got == str(uuid.uuid5(GENERATOR_NAMESPACE, name))
+    generator_sample = "6b509be1-758a-5872-b662-b1492e6d2045"  # from the Step 2 generator output
+    assert str(uuid.uuid5(GENERATOR_NAMESPACE, names[0])) == generator_sample
+
+
+def test_equivalent_timestamp_representations_have_one_identity(spark):
+    e = event("heart_rate")  # event_id computed from the canonical form 2026-10-20T08:00:00.000000Z
+    variants = ["2026-10-20T08:00:00Z", "2026-10-20T08:00:00.000Z", "2026-10-20T09:00:00.000000+01:00",
+                "2026-10-20T03:00:00-05:00"]
+    msgs = [message(e)] + [message(dict(e, event_time=v)) for v in variants]
+    assert reasons(spark, "heart_rate", msgs) == [None] * 5
+    valid = ingest.parse_and_validate(kafka_frame(spark, msgs), "heart_rate")
+    first = ingest.first_copies(valid, "heart_rate", T0).collect()
+    assert len(first) == 1 and first[0].event_time.replace(tzinfo=None) == T0.replace(tzinfo=None)
+
+
+@pytest.mark.parametrize("value", [
+    "2026-10-20T08:00:00.000000",        # no zone: ambiguous
+    "2026-10-20 08:00:00Z",              # not ISO 'T'
+    "2026-13-40T08:00:00Z",              # impossible date
+    "yesterday",
+    "2026-10-20T08:00:00.0000001Z",      # more than microsecond precision
+])
+def test_invalid_timestamp_representations(spark, value):
+    e = event("heart_rate", event_time=value)
+    assert reasons(spark, "heart_rate", [message(e)]) == ["invalid_timestamp"]
+
+
+def test_structural_and_metadata_rejections(spark):
+    e = event("heart_rate")
+    sim = "2026-10-20T09:00:00.000000Z"
+    cases = [
+        (message(e, value="{not json"), "malformed_json"),
+        (message(e, value=None), "malformed_json"),
+        (message(e, key=None), "missing_key"),
+        (message(e, key=""), "missing_key"),
+        (message(e, headers=[("schema_version", "1"), ("schema_version", "1"), ("simulated_delivery_at", sim)]), "ambiguous_header"),
+        (message(e, headers=[("schema_version", "1"), ("simulated_delivery_at", sim), ("simulated_delivery_at", sim)]), "ambiguous_header"),
+        (message(e, headers=[("schema_version", "2"), ("simulated_delivery_at", sim)]), "unsupported_schema_version"),
+        (message(e, headers=[("simulated_delivery_at", sim)]), "unsupported_schema_version"),
+        (message(e, headers=[("schema_version", None), ("simulated_delivery_at", sim)]), "unsupported_schema_version"),
+        (message(e, headers=None), "unsupported_schema_version"),
+        (message(e, headers=[("schema_version", "1")]), "invalid_metadata"),
+        (message(e, headers=[("schema_version", "1"), ("simulated_delivery_at", "noon")]), "invalid_metadata"),
+        (message(e, value=json.dumps({k: v for k, v in e.items() if k != "bpm"})), "missing_field"),
+        (message(e, value=json.dumps(dict(e, bpm="seventy"))), "missing_field"),
+        (message(e, value="[1, 2]"), "missing_field"),
+        (message(e, key="user-9999"), "key_mismatch"),
+        (message(dict(e, event_id="not-a-uuid")), "invalid_event_id"),
+        (message(dict(e, event_id=event("heart_rate", user="user-0002")["event_id"])), "identity_mismatch"),
+        (message(dict(e, event_id=event("steps")["event_id"])), "identity_mismatch"),
+        (message(dict(e, utc_offset_minutes=61)), "invalid_offset"),
+        (message(dict(e, utc_offset_minutes=900)), "invalid_offset"),
+    ]
+    assert reasons(spark, "heart_rate", [m for m, _ in cases]) == [r for _, r in cases]
+
+
+def test_value_rules(spark):
+    late = T0.replace(hour=22, minute=58)  # 23:58 local (UTC+1): a 5 min interval crosses local midnight
+    cases = [
+        ("heart_rate", event("heart_rate", bpm=300), "invalid_value"),
+        ("heart_rate", event("heart_rate", bpm=24), "invalid_value"),
+        ("heart_rate", event("heart_rate", activity_context="swim"), "invalid_value"),
+        ("steps", event("steps", interval_end=iso(T0)), "invalid_value"),                         # zero length
+        ("steps", event("steps", interval_end=iso(T0 - timedelta(minutes=1))), "invalid_value"),  # negative
+        ("steps", event("steps", interval_end=iso(T0 + timedelta(minutes=11))), "invalid_value"),
+        ("steps", event("steps", step_count=-1), "invalid_value"),
+        ("steps", event("steps", start=late), "invalid_value"),
+        ("steps", event("steps", start=late - timedelta(minutes=3)), None),  # ends exactly at local midnight
+        ("sleep_stages", event("sleep_stages", stage_end=iso(T0 + timedelta(hours=4, minutes=1))), "invalid_value"),
+        ("sleep_stages", event("sleep_stages", stage_end=iso(T0)), "invalid_value"),
+        ("sleep_stages", event("sleep_stages", stage="deep"), "invalid_value"),
+        ("sleep_stages", event("sleep_stages", session_id="x"), "invalid_value"),
+    ]
+    for metric, e, expected in cases:
+        assert reasons(spark, metric, [message(e)]) == [expected], (metric, e)
+
+
+def test_first_copy_wins_by_partition_then_offset(spark):
+    first = event("heart_rate", bpm=70)
+    conflicting = dict(first, bpm=99)
+    msgs = [message(conflicting, sim="2026-10-20T09:05:00.000000Z") | {"partition": 1},
+            message(first, sim="2026-10-20T09:01:00.000000Z") | {"partition": 0},
+            message(first, sim="2026-10-20T09:02:00.000000Z") | {"partition": 0}]
+    valid = ingest.parse_and_validate(kafka_frame(spark, msgs), "heart_rate").where("_reason IS NULL")
+    rows = ingest.first_copies(valid, "heart_rate", T0).collect()
+    assert len(rows) == 1
+    assert rows[0].bpm == 70  # partition 0 offset 1 beats partition 1 offset 0
+    assert iso(rows[0].simulated_delivery_at.replace(tzinfo=T0.tzinfo)) == "2026-10-20T09:01:00.000000Z"
+
+
+def test_day_predicate_is_bounded():
+    days = [T0.date() + timedelta(days=i) for i in range(40)]
+    assert ingest.day_predicate("t.ts", days[:3]).count(" OR ") == 2
+    fallback = ingest.day_predicate("t.ts", days)
+    assert " OR " not in fallback and "2026-10-20" in fallback and "2026-11-29" in fallback
