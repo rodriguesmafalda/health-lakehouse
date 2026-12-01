@@ -20,7 +20,8 @@ TIMEZONES = [
     "America/Sao_Paulo", "Asia/Tokyo", "Australia/Sydney",
 ]
 
-WALK_BOUTS_PER_DAY = {"low": 3, "medium": 6, "high": 9}
+# Mean walking bouts per day. Bouts are short (median ~6 min), so there are many of them.
+WALK_BOUTS_PER_DAY = {"low": 6, "medium": 10, "high": 14}
 
 
 @dataclass(frozen=True)
@@ -33,6 +34,7 @@ class UserProfile:
     activity_level: str          # low | medium | high
     workout_days_per_week: int   # 0..5
     workout_type: str            # run | cycle | strength
+    workout_effort: float        # personal multiplier on the workout type's intensity (~0.85..1.15)
     workout_hour: float          # preferred local start hour
     bedtime_hour: float          # usual local bedtime, hours after midnight of the evening's date (22.0..24.5)
     sleep_need_h: float
@@ -41,6 +43,8 @@ class UserProfile:
     charge_hour: float           # usual local hour the watch is taken off to charge
     night_wear_prob: float
     outages_per_day: float
+    background_hr_interval_s: int  # mean gap between heart-rate readings outside workouts
+    step_bins: str               # fixed_10min (clock-aligned bins) | variable (1-10 min intervals)
 
 
 def make_user(seed: int, index: int) -> UserProfile:
@@ -50,10 +54,11 @@ def make_user(seed: int, index: int) -> UserProfile:
         user_id=f"user-{index:04d}",
         timezone=rng.choice(TIMEZONES),
         age=rng.randint(22, 70),
-        resting_hr=round(min(80, max(50, rng.gauss(64, 6)))),
+        resting_hr=round(min(95, max(45, rng.gauss(64, 9)))),
         activity_level=rng.choice(["low", "medium", "medium", "high"]),
         workout_days_per_week=rng.randint(0, 5),
         workout_type=rng.choice(["run", "cycle", "strength"]),
+        workout_effort=round(min(1.15, max(0.85, rng.gauss(1.0, 0.07))), 2),
         workout_hour=rng.choice([7.0, 12.5, 18.5]),
         bedtime_hour=round(rng.uniform(22.0, 24.5), 2),
         sleep_need_h=round(rng.uniform(6.5, 8.5), 2),
@@ -61,6 +66,8 @@ def make_user(seed: int, index: int) -> UserProfile:
         charge_hour=round(rng.uniform(7.0, 21.0), 2),
         night_wear_prob=round(rng.uniform(0.7, 1.0), 2),
         outages_per_day=round(rng.uniform(0.0, 1.5), 2),
+        background_hr_interval_s=rng.randint(180, 420),
+        step_bins=rng.choice(["fixed_10min", "variable"]),
     )
 
 

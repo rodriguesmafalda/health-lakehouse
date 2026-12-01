@@ -10,6 +10,7 @@ and duplicates, depend only on (seed, user, day).
 
 import bisect
 import math
+import random
 import uuid
 from datetime import UTC, date, datetime, timedelta
 from zoneinfo import ZoneInfo
@@ -19,7 +20,11 @@ from profiles import UserProfile, rng_for
 
 NAMESPACE = uuid.UUID("5d1c6a8e-3f0b-4c2a-9e57-6b8f1a2d4c90")  # fixed forever: ids depend on it
 
-HR_INTERVAL_S = {"sleep": 60, "rest": 60, "walk": 30, "workout": 5}  # mean gap between readings
+# Heart-rate sampling (empirically informed engineering assumptions, see README "Generator"):
+# outside workouts each user has a sparse background interval (profile, ~3-7 min); walking is
+# sampled twice as often; a workout session samples densely. Each gap is jittered.
+WORKOUT_HR_INTERVAL_S = 5
+HR_GAP_JITTER = (0.25, 1.75)  # multiplier on the mean gap
 HR_DROP_PROB = 0.05          # reading lost (e.g. motion artefact)
 STEP_INTERVAL_MAX_MIN = 10
 SYNC_GAP_S = (300, 900)      # time between upload attempts while online
@@ -82,6 +87,42 @@ def device_schedule(profile: UserProfile, seed: int, unit: Unit) -> tuple[list[b
     return worn, outages, syncs
 
 
+def mean_hr_interval_s(profile: UserProfile, activity: str) -> float:
+    """Mean seconds between heart-rate readings for this user in this activity."""
+    if activity == "workout":
+        return WORKOUT_HR_INTERVAL_S
+    if activity == "walk":
+        return profile.background_hr_interval_s / 2
+    return profile.background_hr_interval_s
+
+
+def step_interval_end(profile: UserProfile, unit: Unit, worn: list[bool], first_minute: int,
+                      midnight: int, rng: random.Random) -> int:
+    """End minute (exclusive) of the step interval starting at first_minute.
+
+    fixed_10min: ends at the next local 10-minute clock boundary.
+    variable: ends after a random 1-10 minutes, or earlier when the activity changes.
+    Both end early when the watch comes off, at local midnight, or at the end of the unit.
+    """
+    minute_count = len(unit.context)
+    interval_start = unit.start + 60 * first_minute
+    if profile.step_bins == "fixed_10min":
+        local_minute = interval_start // 60 + offset_minutes(interval_start, ZoneInfo(profile.timezone))
+        target_length = STEP_INTERVAL_MAX_MIN - local_minute % STEP_INTERVAL_MAX_MIN
+        split_on_activity_change = False
+    else:
+        target_length = rng.randint(1, STEP_INTERVAL_MAX_MIN)
+        split_on_activity_change = True
+    end_minute = first_minute + 1
+    while (end_minute < minute_count
+           and end_minute - first_minute < target_length
+           and worn[end_minute]
+           and not (split_on_activity_change and unit.context[end_minute] != unit.context[first_minute])
+           and unit.start + 60 * end_minute != midnight):
+        end_minute += 1
+    return end_minute
+
+
 def generate_unit(profile: UserProfile, seed: int, day: date) -> tuple[list[tuple[int, str, dict]], int]:
     """All delivered records (delivered_us, metric, event) for one unit, plus the unit end."""
     unit = build_unit(profile, seed, day)
@@ -91,7 +132,12 @@ def generate_unit(profile: UserProfile, seed: int, day: date) -> tuple[list[tupl
     user_id = profile.user_id
     events: list[tuple[int, str, dict]] = []  # (ready_s, metric, event)
 
-    # Heart rate: irregular readings, denser during workouts.
+    # Heart rate: irregular readings, sparse in the background and dense during workouts.
+    # Starting a workout starts dense sampling at once, so the next reading never skips past it.
+    workout_starts_ms = [
+        (unit.start + 60 * minute) * 1000 for minute, activity in enumerate(unit.context)
+        if activity == "workout" and (minute == 0 or unit.context[minute - 1] != "workout")
+    ]
     reading_ms, end_ms = unit.start * 1000, unit.end * 1000
     while reading_ms < end_ms:
         reading_s = reading_ms // 1000
@@ -108,11 +154,14 @@ def generate_unit(profile: UserProfile, seed: int, day: date) -> tuple[list[tupl
                 "bpm": min(220, max(35, round(unit.hr[minute] + rng.gauss(0, 1.5)))),
                 "activity_context": unit.context[minute],
             }))
-        mean_gap_ms = HR_INTERVAL_S[unit.context[minute]] * 1000
-        reading_ms += round(mean_gap_ms * rng.uniform(0.5, 1.5))
+        mean_gap_ms = mean_hr_interval_s(profile, unit.context[minute]) * 1000
+        next_reading_ms = reading_ms + max(1000, round(mean_gap_ms * rng.uniform(*HR_GAP_JITTER)))
+        next_workout = bisect.bisect_right(workout_starts_ms, reading_ms)
+        if next_workout < len(workout_starts_ms):
+            next_reading_ms = min(next_reading_ms, workout_starts_ms[next_workout])
+        reading_ms = next_reading_ms
 
-    # Steps: contiguous 1-10 min intervals while worn, including zeros. An interval ends early
-    # when the activity changes, the watch comes off, or at local midnight.
+    # Steps: contiguous intervals tiling worn time, including zero counts (see step_interval_end).
     midnight = local_instant(day + timedelta(days=1), 0, tz)
     minute_count = len(unit.context)
     first_minute = 0
@@ -120,14 +169,7 @@ def generate_unit(profile: UserProfile, seed: int, day: date) -> tuple[list[tupl
         if not worn[first_minute]:
             first_minute += 1
             continue
-        target_length = rng.randint(1, STEP_INTERVAL_MAX_MIN)
-        end_minute = first_minute + 1
-        while (end_minute < minute_count
-               and end_minute - first_minute < target_length
-               and worn[end_minute]
-               and unit.context[end_minute] == unit.context[first_minute]
-               and unit.start + 60 * end_minute != midnight):
-            end_minute += 1
+        end_minute = step_interval_end(profile, unit, worn, first_minute, midnight, rng)
         interval_start = unit.start + 60 * first_minute
         interval_end = unit.start + 60 * end_minute
         start_iso = iso(interval_start * 1_000_000)

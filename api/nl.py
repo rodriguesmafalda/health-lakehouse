@@ -105,6 +105,9 @@ Choosing the query:
 Analytical definitions you must keep:
 - Heart-rate averages are minute-bucketed: average readings within each minute_utc first,
   then across minutes. Never report a plain AVG(bpm) as "the average heart rate".
+  Minute bucketing reduces but does not remove sampling bias: outside workouts readings are
+  minutes apart, so most minutes have none and workouts stay over-represented. When reporting
+  an average across activities, say it is a minute-bucketed estimate, not a time-weighted mean.
 - Resting heart rate means template q1 (minute-bucketed mean of readings labelled rest).
 - Missing is not zero. Never use COALESCE(..., 0) or treat absent days as zero steps. Use q2,
   which reports days without data as status no_data with steps NULL.

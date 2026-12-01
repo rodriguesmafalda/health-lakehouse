@@ -85,7 +85,8 @@ def test_schema_exposes_views_columns_and_definitions(client):
     body = client.get("/schema").json()
     objects = {relation["name"]: relation for relation in body["objects"]}
     assert {"hr_readings", "steps_intervals", "sleep_segments", "sleep_sessions", "heart_rate"} <= set(objects)
-    assert "Irregular sampling" in objects["hr_readings"]["description"]
+    assert "Irregular" in objects["hr_readings"]["description"]
+    assert "does not remove" in objects["hr_readings"]["description"], "states the minute-bucketing limit"
     night = next(column for column in objects["sleep_sessions"]["columns"] if column["name"] == "night_date")
     assert "session start - 12 hours" in night["description"]
     conventions = " ".join(body["conventions"]).lower()

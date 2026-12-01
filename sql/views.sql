@@ -7,9 +7,12 @@
 --   * Filters on derived columns (local_date, night_date) do not prune Iceberg partitions.
 --     Filter on the raw UTC timestamp as well: for local dates [from, to], use
 --     ts >= from - 14 hours AND ts < to + 36 hours (offset limits), then local_date BETWEEN from AND to.
---   * Heart rate is sampled irregularly and about 12x more often during workouts. Average per
---     minute first (minute_utc), then across minutes, so dense workout sampling does not dominate.
---     This minute-bucketed mean is an alternative estimator, not clinical ground truth.
+--   * Heart rate is sampled irregularly: every few seconds during workouts, every few minutes
+--     otherwise. Average per minute first (minute_utc), then across minutes, so dense workout
+--     sampling does not dominate. This minute-bucketed mean reduces the sampling bias but does
+--     not remove it: minutes without a reading are skipped, and most rest and sleep minutes have
+--     none, so workouts are still over-represented. It is not a time-weighted mean and not
+--     clinical ground truth.
 --   * Missing is not zero. step_count = 0 is an observed zero. Time with no step interval or
 --     heart-rate reading is unobserved (device off, not worn or not synced cannot be told apart).
 --   * A sleep night (night_date) is the local date of session start - 12 hours, assuming
@@ -26,8 +29,8 @@ CREATE OR REPLACE VIEW lake.health.hr_readings (
   local_date          COMMENT 'local calendar date of the reading',
   minute_utc          COMMENT 'UTC minute bucket (aligned with local minutes), used for minute-bucketed averages',
   bpm                 COMMENT 'heart rate in beats per minute',
-  activity_context    COMMENT 'device label: sleep | rest | walk | workout. Workouts are sampled about 12x more often'
-) COMMENT 'One heart-rate reading per row. Irregular sampling: average per minute first, then across minutes.'
+  activity_context    COMMENT 'device label: sleep | rest | walk | workout. Workouts are sampled every few seconds, other contexts every few minutes'
+) COMMENT 'One heart-rate reading per row. Irregular, sparse outside workouts: average per minute first, then across minutes. This reduces but does not remove the over-weighting of workouts (minutes without readings are skipped).'
 AS SELECT
   user_id,
   event_time,

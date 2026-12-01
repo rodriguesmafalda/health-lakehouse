@@ -58,6 +58,22 @@ def test_step_intervals_are_disjoint_per_user(records):
             assert start >= previous_end
 
 
+def test_fixed_bin_devices_never_cross_a_local_ten_minute_boundary(records, users):
+    fixed_bin_users = {user.user_id for user in users if user.step_bins == "fixed_10min"}
+    variable_bin_users = {user.user_id for user in users if user.step_bins == "variable"}
+    assert fixed_bin_users and variable_bin_users, "fixture covers both step-bin behaviours"
+    full_bins = 0
+    for _, metric, event in records:
+        if metric == "steps" and event["user_id"] in fixed_bin_users:
+            offset = event["utc_offset_minutes"]
+            start = local_time(event["interval_start"], offset)
+            last_instant = local_time(event["interval_end"], offset) - timedelta(microseconds=1)
+            assert (start.replace(minute=start.minute // 10 * 10, second=0)
+                    == last_instant.replace(minute=last_instant.minute // 10 * 10, second=0, microsecond=0)), event
+            full_bins += start.minute % 10 == 0 and (last_instant.minute % 10 == 9)
+    assert full_bins > 0
+
+
 def test_sleep_sessions_are_plausible_sequences(records):
     segments_by_session = defaultdict(set)
     for _, metric, event in records:

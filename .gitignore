@@ -9,3 +9,6 @@ data/
 # Generator output
 *.jsonl
 .idea/
+
+# Exploratory analysis outputs that are regenerated (raw datasets live in data/, never committed)
+analysis/synthetic-sample.jsonl
