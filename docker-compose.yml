@@ -159,7 +159,7 @@ services:
       - spark-checkpoints:/checkpoints
     # Python is PID 1 and launches the Spark JVM as a child, so SIGTERM reaches the Python
     # handler. With spark-submit as PID 1 the JVM gets the signal and the handler never runs.
-    entrypoint: ["python3", "/opt/app/ingestion/ingest.py"]
+    entrypoint: ["python", "/opt/app/ingestion/ingest.py"]
     restart: on-failure       # resumes from checkpoints after a failed query
     stop_grace_period: 75s    # parallel query stop is bounded by spark.sql.streaming.stopTimeout (30 s)
 
@@ -176,7 +176,7 @@ services:
       <<: *s3-env
       KAFKA_BOOTSTRAP: kafka:9092
     working_dir: /opt/app/ingestion
-    entrypoint: ["python3", "-m", "pytest"]
+    entrypoint: ["python", "-m", "pytest"]
     command: ["-v"]
 
   # Spark Connect server for the HTTP API (optional "api" profile). Same image and
@@ -236,7 +236,7 @@ services:
         condition: service_healthy
     environment:
       <<: *s3-env
-    entrypoint: ["python3", "/opt/app/scripts/query.py"]
+    entrypoint: ["python", "/opt/app/scripts/query.py"]
 
   # Step 0 compatibility smoke test. Run via scripts/smoke.sh.
   smoke:

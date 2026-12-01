@@ -17,10 +17,27 @@ ADD --chmod=644 ${MAVEN}/org/apache/kafka/kafka-clients/3.9.1/kafka-clients-3.9.
 ADD --chmod=644 ${MAVEN}/org/apache/commons/commons-pool2/2.12.0/commons-pool2-2.12.0.jar /opt/spark/jars/
 
 USER root
-# pytest for the ingestion tests (runs on the image's Python 3.10 with PySpark from SPARK_HOME).
-RUN python3 -m pip install --no-cache-dir pytest==9.1.1 \
+# Python 3.13 for the driver and workers. The base image ships Ubuntu 22.04's Python 3.10
+# (end of life), so 3.13 comes from the deadsnakes PPA. PySpark 4.0.5 supports 3.9-3.13.
+ARG DEADSNAKES_KEY=F23C5A6CF475977595C89F51BA6932366A755776
+RUN apt-get update \
+    && apt-get install -y --no-install-recommends ca-certificates curl gnupg \
+    && curl -fsSL "https://keyserver.ubuntu.com/pks/lookup?op=get&search=0x${DEADSNAKES_KEY}" \
+       | gpg --dearmor -o /usr/share/keyrings/deadsnakes.gpg \
+    && echo "deb [signed-by=/usr/share/keyrings/deadsnakes.gpg] https://ppa.launchpadcontent.net/deadsnakes/ppa/ubuntu jammy main" \
+       > /etc/apt/sources.list.d/deadsnakes.list \
+    && apt-get update \
+    && apt-get install -y --no-install-recommends python3.13 python3.13-venv \
+    && rm -rf /var/lib/apt/lists/* \
+    && python3.13 -m venv /opt/venv \
+    && /opt/venv/bin/pip install --no-cache-dir pytest==9.1.1 \
     && mkdir -p /checkpoints && chown spark:spark /checkpoints   # named volume inherits spark ownership
-ENV PYTHONPATH=/opt/spark/python:/opt/spark/python/lib/py4j-0.10.9.9-src.zip PYTHONDONTWRITEBYTECODE=1
+# PySpark itself comes from SPARK_HOME (matching the JVM exactly), not from pip.
+ENV PATH=/opt/venv/bin:$PATH \
+    PYSPARK_PYTHON=/opt/venv/bin/python \
+    PYSPARK_DRIVER_PYTHON=/opt/venv/bin/python \
+    PYTHONPATH=/opt/spark/python:/opt/spark/python/lib/py4j-0.10.9.9-src.zip \
+    PYTHONDONTWRITEBYTECODE=1
 
 COPY spark/spark-defaults.conf /opt/spark/conf/spark-defaults.conf
 COPY sql /opt/app/sql
