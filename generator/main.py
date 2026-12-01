@@ -4,7 +4,7 @@ JSON-lines sink: each line is an envelope
     {"simulated_delivery_at": "...", "metric": "heart_rate|steps|sleep_stages", "event": {...}}
 `event` is the immutable health record (the table row minus pipeline metadata).
 `simulated_delivery_at` is when the simulated device uploaded it: delivery metadata, not
-part of the event. The Kafka sink carries the same split (see publisher.py).
+part of the event. The Kafka sink carries the same split (see kafka_publisher.py).
 
 Modes: backfill publishes a finite date range as fast as possible. live starts --days ago,
 never ends, and publishes each record once its simulated delivery time has passed.
@@ -142,7 +142,7 @@ def main() -> int:
         write_jsonl(records, args.output)
         return 0
 
-    import publisher  # only the Kafka sink needs confluent_kafka
+    import kafka_publisher  # only the Kafka sink needs confluent_kafka
 
     stop = threading.Event()
 
@@ -152,7 +152,7 @@ def main() -> int:
 
     for stop_signal in (signal.SIGTERM, signal.SIGINT):
         signal.signal(stop_signal, request_stop)
-    return publisher.run(records, args.bootstrap, args.topic_prefix,
+    return kafka_publisher.run(records, args.bootstrap, args.topic_prefix,
                          live=args.mode == "live", rate=args.rate, stop=stop)
 
 

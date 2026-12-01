@@ -16,6 +16,7 @@ import argparse
 import json
 import sys
 
+# Runs inside the Spark image, where ingestion/ is copied to /opt/app rather than installed as a package.
 sys.path.insert(0, "/opt/app/ingestion")
 
 from pyspark.sql import SparkSession  # noqa: E402

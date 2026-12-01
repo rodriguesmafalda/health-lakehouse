@@ -1,0 +1,71 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 760 516" width="760" height="516" font-family="-apple-system, 'Segoe UI', Helvetica, Arial, sans-serif" role="img">
+<rect width="760" height="516" fill="#fcfcfb"/>
+<text x="20" y="28" font-size="15" fill="#0b0b0b" font-weight="600" text-anchor="start">The updated generator&#x27;s sleep stages and awakenings are closer to real data</text>
+<text x="20" y="48" font-size="11.5" fill="#52514e" font-weight="normal" text-anchor="start">Left: share of sleep time per stage. Right: awakenings per night (median, p10-p90). Real data: PhysioNet sleep-accel, in-lab</text>
+<text x="20" y="64" font-size="11.5" fill="#52514e" font-weight="normal" text-anchor="start">polysomnography, 31 subjects, 30-s epochs. Synthetic: 10 users. Real is a sleep-lab sample, not a consumer-wearable reference.</text>
+<rect x="20" y="90" width="12" height="12" rx="2" fill="#2a78d6"/>
+<text x="38" y="100" font-size="12" fill="#52514e" font-weight="normal" text-anchor="start">Real (PhysioNet, 31 nights)</text>
+<rect x="249" y="90" width="12" height="12" rx="2" fill="#eb6834"/>
+<text x="267" y="100" font-size="12" fill="#52514e" font-weight="normal" text-anchor="start">Original generator (61 nights)</text>
+<rect x="499" y="90" width="12" height="12" rx="2" fill="#1baf7a"/>
+<text x="517" y="100" font-size="12" fill="#52514e" font-weight="normal" text-anchor="start">Updated generator (61 nights)</text>
+<text x="20" y="134" font-size="12" fill="#0b0b0b" font-weight="600" text-anchor="start">Stage share of sleep time</text>
+<line x1="70.0" y1="144" x2="70.0" y2="432" stroke="#e6e5e1" stroke-width="1"/>
+<text x="70.0" y="448" font-size="10.5" fill="#52514e" font-weight="normal" text-anchor="middle">0%</text>
+<line x1="150.0" y1="144" x2="150.0" y2="432" stroke="#e6e5e1" stroke-width="1"/>
+<text x="150.0" y="448" font-size="10.5" fill="#52514e" font-weight="normal" text-anchor="middle">20%</text>
+<line x1="230.0" y1="144" x2="230.0" y2="432" stroke="#e6e5e1" stroke-width="1"/>
+<text x="230.0" y="448" font-size="10.5" fill="#52514e" font-weight="normal" text-anchor="middle">40%</text>
+<line x1="310.0" y1="144" x2="310.0" y2="432" stroke="#e6e5e1" stroke-width="1"/>
+<text x="310.0" y="448" font-size="10.5" fill="#52514e" font-weight="normal" text-anchor="middle">60%</text>
+<text x="210.0" y="466" font-size="10.5" fill="#52514e" font-weight="normal" text-anchor="middle">share of sleep time</text>
+<text x="60" y="181.0" font-size="12" fill="#0b0b0b" font-weight="normal" text-anchor="end">N1</text>
+<path d="M70,150.0 H96.92 Q99.92,150.0 99.92,153.0 V163.0 Q99.92,166.0 96.92,166.0 H70 Z" fill="#2a78d6"><title>N1 share of sleep time, Real (PhysioNet, 31 nights): 7.5%</title></path>
+<text x="105.92" y="162.0" font-size="11.5" fill="#0b0b0b" font-weight="normal" text-anchor="start">7%</text>
+<path d="M70,169.0 H75.0 Q78.0,169.0 78.0,172.0 V182.0 Q78.0,185.0 75.0,185.0 H70 Z" fill="#eb6834"><title>N1 share of sleep time, Original generator (61 nights): 2.0%</title></path>
+<text x="84.0" y="181.0" font-size="11.5" fill="#0b0b0b" font-weight="normal" text-anchor="start">2%</text>
+<path d="M70,188.0 H95.92 Q98.92,188.0 98.92,191.0 V201.0 Q98.92,204.0 95.92,204.0 H70 Z" fill="#1baf7a"><title>N1 share of sleep time, Updated generator (61 nights): 7.2%</title></path>
+<text x="104.92" y="200.0" font-size="11.5" fill="#0b0b0b" font-weight="normal" text-anchor="start">7%</text>
+<text x="60" y="255.0" font-size="12" fill="#0b0b0b" font-weight="normal" text-anchor="end">N2</text>
+<path d="M70,224.0 H279.84000000000003 Q282.84000000000003,224.0 282.84000000000003,227.0 V237.0 Q282.84000000000003,240.0 279.84000000000003,240.0 H70 Z" fill="#2a78d6"><title>N2 share of sleep time, Real (PhysioNet, 31 nights): 53.2%</title></path>
+<text x="288.84000000000003" y="236.0" font-size="11.5" fill="#0b0b0b" font-weight="normal" text-anchor="start">53%</text>
+<path d="M70,243.0 H304.6 Q307.6,243.0 307.6,246.0 V256.0 Q307.6,259.0 304.6,259.0 H70 Z" fill="#eb6834"><title>N2 share of sleep time, Original generator (61 nights): 59.4%</title></path>
+<text x="313.6" y="255.0" font-size="11.5" fill="#0b0b0b" font-weight="normal" text-anchor="start">59%</text>
+<path d="M70,262.0 H289.92 Q292.92,262.0 292.92,265.0 V275.0 Q292.92,278.0 289.92,278.0 H70 Z" fill="#1baf7a"><title>N2 share of sleep time, Updated generator (61 nights): 55.7%</title></path>
+<text x="298.92" y="274.0" font-size="11.5" fill="#0b0b0b" font-weight="normal" text-anchor="start">56%</text>
+<text x="60" y="329.0" font-size="12" fill="#0b0b0b" font-weight="normal" text-anchor="end">N3</text>
+<path d="M70,298.0 H127.56 Q130.56,298.0 130.56,301.0 V311.0 Q130.56,314.0 127.56,314.0 H70 Z" fill="#2a78d6"><title>N3 share of sleep time, Real (PhysioNet, 31 nights): 15.1%</title></path>
+<text x="136.56" y="310.0" font-size="11.5" fill="#0b0b0b" font-weight="normal" text-anchor="start">15%</text>
+<path d="M70,317.0 H132.44 Q135.44,317.0 135.44,320.0 V330.0 Q135.44,333.0 132.44,333.0 H70 Z" fill="#eb6834"><title>N3 share of sleep time, Original generator (61 nights): 16.4%</title></path>
+<text x="141.44" y="329.0" font-size="11.5" fill="#0b0b0b" font-weight="normal" text-anchor="start">16%</text>
+<path d="M70,336.0 H134.92000000000002 Q137.92000000000002,336.0 137.92000000000002,339.0 V349.0 Q137.92000000000002,352.0 134.92000000000002,352.0 H70 Z" fill="#1baf7a"><title>N3 share of sleep time, Updated generator (61 nights): 17.0%</title></path>
+<text x="143.92000000000002" y="348.0" font-size="11.5" fill="#0b0b0b" font-weight="normal" text-anchor="start">17%</text>
+<text x="60" y="403.0" font-size="12" fill="#0b0b0b" font-weight="normal" text-anchor="end">REM</text>
+<path d="M70,372.0 H163.68 Q166.68,372.0 166.68,375.0 V385.0 Q166.68,388.0 163.68,388.0 H70 Z" fill="#2a78d6"><title>REM share of sleep time, Real (PhysioNet, 31 nights): 24.2%</title></path>
+<text x="172.68" y="384.0" font-size="11.5" fill="#0b0b0b" font-weight="normal" text-anchor="start">24%</text>
+<path d="M70,391.0 H155.95999999999998 Q158.95999999999998,391.0 158.95999999999998,394.0 V404.0 Q158.95999999999998,407.0 155.95999999999998,407.0 H70 Z" fill="#eb6834"><title>REM share of sleep time, Original generator (61 nights): 22.2%</title></path>
+<text x="164.95999999999998" y="403.0" font-size="11.5" fill="#0b0b0b" font-weight="normal" text-anchor="start">22%</text>
+<path d="M70,410.0 H147.24 Q150.24,410.0 150.24,413.0 V423.0 Q150.24,426.0 147.24,426.0 H70 Z" fill="#1baf7a"><title>REM share of sleep time, Updated generator (61 nights): 20.1%</title></path>
+<text x="156.24" y="422.0" font-size="11.5" fill="#0b0b0b" font-weight="normal" text-anchor="start">20%</text>
+<text x="450" y="134" font-size="12" fill="#0b0b0b" font-weight="600" text-anchor="start">Awakenings per night</text>
+<line x1="480.0" y1="140" x2="480.0" y2="442" stroke="#e6e5e1"/>
+<text x="480.0" y="458" font-size="10.5" fill="#52514e" font-weight="normal" text-anchor="middle">0</text>
+<line x1="530.0" y1="140" x2="530.0" y2="442" stroke="#e6e5e1"/>
+<text x="530.0" y="458" font-size="10.5" fill="#52514e" font-weight="normal" text-anchor="middle">10</text>
+<line x1="580.0" y1="140" x2="580.0" y2="442" stroke="#e6e5e1"/>
+<text x="580.0" y="458" font-size="10.5" fill="#52514e" font-weight="normal" text-anchor="middle">20</text>
+<line x1="630.0" y1="140" x2="630.0" y2="442" stroke="#e6e5e1"/>
+<text x="630.0" y="458" font-size="10.5" fill="#52514e" font-weight="normal" text-anchor="middle">30</text>
+<line x1="510.0" y1="170" x2="615.0" y2="170" stroke="#2a78d6" stroke-width="3" stroke-linecap="round"><title>Real (PhysioNet, 31 nights): p10 6, p90 27</title></line>
+<circle cx="540.0" cy="170" r="6" fill="#2a78d6" stroke="#fcfcfb" stroke-width="2"><title>Real (PhysioNet, 31 nights): median 12</title></circle>
+<text x="625.0" y="174" font-size="11.5" fill="#0b0b0b" font-weight="normal" text-anchor="start">median 12 (6-27)</text>
+<line x1="480.0" y1="226" x2="490.0" y2="226" stroke="#eb6834" stroke-width="3" stroke-linecap="round"><title>Original generator (61 nights): p10 0, p90 2</title></line>
+<circle cx="485.0" cy="226" r="6" fill="#eb6834" stroke="#fcfcfb" stroke-width="2"><title>Original generator (61 nights): median 1</title></circle>
+<text x="500.0" y="230" font-size="11.5" fill="#0b0b0b" font-weight="normal" text-anchor="start">median 1 (0-2)</text>
+<line x1="500.0" y1="282" x2="555.0" y2="282" stroke="#1baf7a" stroke-width="3" stroke-linecap="round"><title>Updated generator (61 nights): p10 4, p90 15</title></line>
+<circle cx="520.0" cy="282" r="6" fill="#1baf7a" stroke="#fcfcfb" stroke-width="2"><title>Updated generator (61 nights): median 8</title></circle>
+<text x="565.0" y="286" font-size="11.5" fill="#0b0b0b" font-weight="normal" text-anchor="start">median 8 (4-15)</text>
+<text x="555.0" y="472" font-size="10" fill="#0b0b0b" font-weight="normal" text-anchor="start"></text>
+<text x="20" y="486" font-size="10.5" fill="#52514e" font-weight="normal" text-anchor="start">Source: analysis/results.json, analysis/results-original-generator.json.</text>
+<text x="20" y="502" font-size="10.5" fill="#52514e" font-weight="normal" text-anchor="start">The updated generator is intentionally below polysomnography (an assumption, see analysis/REPORT.md).</text>
+</svg>

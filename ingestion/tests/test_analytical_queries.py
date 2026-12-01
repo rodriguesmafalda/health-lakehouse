@@ -13,8 +13,9 @@ import pytest
 import ingest
 from conftest import drop_namespace
 
+# query_templates lives in scripts/, which is not a package: add it to the import path to test the real query files.
 sys.path.insert(0, os.path.join(os.path.dirname(__file__), "..", "..", "scripts"))
-import query  # noqa: E402
+import query_templates  # noqa: E402
 
 
 def utc(text: str) -> datetime:
@@ -38,8 +39,8 @@ def insert(spark, table, rows):
     spark.sql(f"INSERT INTO {table} {', '.join(value_tuples)}")
 
 
-def heart_rate_row(user, at, bpm, context="rest", offset=0):
-    return ("hr-" + uuid.uuid4().hex, user, utc(at), offset, bpm, context)
+def heart_rate_row(user, utc_time, bpm, context="rest", offset=0):
+    return ("hr-" + uuid.uuid4().hex, user, utc(utc_time), offset, bpm, context)
 
 
 def steps_row(user, start, end, count, offset=0):
@@ -76,7 +77,7 @@ def query_namespace(spark):
         heart_rate_row("u-rest", "2026-10-20 08:02:00", 140, "workout"),   # not rest: excluded
         # T2 sampling bias (week of Mon 2026-10-19): 12 workout readings at 150 in minute 10:00,
         # rest 60 in 10:01-10:03, and minute 10:04 mixing walk 90 and rest 70.
-        *[heart_rate_row("u-bias", f"2026-10-20 10:00:{s:02d}", 150, "workout") for s in range(0, 60, 5)],
+        *[heart_rate_row("u-bias", f"2026-10-20 10:00:{second:02d}", 150, "workout") for second in range(0, 60, 5)],
         heart_rate_row("u-bias", "2026-10-20 10:01:00", 60), heart_rate_row("u-bias", "2026-10-20 10:02:00", 60),
         heart_rate_row("u-bias", "2026-10-20 10:03:00", 60),
         heart_rate_row("u-bias", "2026-10-20 10:04:10", 90, "walk"), heart_rate_row("u-bias", "2026-10-20 10:04:40", 70),
@@ -131,8 +132,8 @@ def query_namespace(spark):
 
 def run_query(spark, namespace, name, **raw):
     """Run a named query through the same runner the API uses; rows as dicts."""
-    params = query.parse_params(name, {key: str(value) for key, value in raw.items() if value is not None})
-    _, rows, _, _ = query.run(spark, name, params, namespace=namespace)
+    params = query_templates.parse_params(name, {key: str(value) for key, value in raw.items() if value is not None})
+    _, rows, _, _ = query_templates.run(spark, name, params, namespace=namespace)
     return [row.asDict() for row in rows]
 
 
@@ -261,7 +262,7 @@ def test_empty_ranges(spark, query_namespace):
 ])
 def test_runner_validation(name, raw, message):
     with pytest.raises(ValueError, match=message):
-        query.parse_params(name, raw)
+        query_templates.parse_params(name, raw)
 
 
 def test_partition_pruning_raw_timestamp_vs_local_date(spark):
@@ -273,8 +274,8 @@ def test_partition_pruning_raw_timestamp_vs_local_date(spark):
             insert(spark, f"{namespace}.heart_rate VALUES",
                    [heart_rate_row("u-p", f"2026-10-{day:02d} 12:00:00", 60)])
         total = spark.table(f"{namespace}.heart_rate.files").count()
-        params = query.parse_params("q1", {"user": "u-p", "from": "2026-10-05", "to": "2026-10-05"})
-        _, rows, _, scan = query.run(spark, "q1", params, namespace=namespace)
+        params = query_templates.parse_params("q1", {"user": "u-p", "from": "2026-10-05", "to": "2026-10-05"})
+        _, rows, _, scan = query_templates.run(spark, "q1", params, namespace=namespace)
         assert len(rows) == 1
         local_only = spark.sql(f"SELECT count(*) FROM {namespace}.hr_readings WHERE local_date = DATE '2026-10-05'")
         local_only.collect()

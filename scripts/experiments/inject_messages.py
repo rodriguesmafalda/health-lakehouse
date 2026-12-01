@@ -14,14 +14,15 @@ import json
 import sys
 from datetime import date
 
+# Runs inside the generator image (code at /app), not as an installed package.
 sys.path.insert(0, "/app")
 
 from confluent_kafka import Producer  # noqa: E402
 
 from device import event_id, iso  # noqa: E402
+from kafka_publisher import SCHEMA_VERSION, producer_config  # noqa: E402
 from main import date_range, generate  # noqa: E402
 from profiles import make_users  # noqa: E402
-from publisher import SCHEMA_VERSION, producer_config  # noqa: E402
 
 EXACT_DUPLICATES = 100
 STORED_CONFLICTS = 50

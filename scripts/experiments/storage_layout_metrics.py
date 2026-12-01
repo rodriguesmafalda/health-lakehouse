@@ -1,13 +1,13 @@
 """Storage deep dive: measure an Iceberg namespace's file layout and query cost, and compact it.
 
-    spark-submit storage.py measure --namespace lake.storage --output /results/before.json
-    spark-submit storage.py compact --namespace lake.storage --output /results/compaction.json
+    spark-submit storage_layout_metrics.py measure --namespace lake.storage --output /results/before.json
+    spark-submit storage_layout_metrics.py compact --namespace lake.storage --output /results/compaction.json
 
 measure: per table, the data files (count, size distribution, total size, files per day
 partition), snapshot and manifest counts, and an integrity fingerprint; then the representative
 queries, each run once cold and 5 times warm, with the files, bytes and rows selected by Iceberg
-planning. Selected bytes are an upper bound on what is read (Parquet reads only the needed
-columns and row groups); actual storage I/O is not visible here.
+planning. Selected bytes are a planning-level metric; physical storage I/O is not visible here
+and is not measured.
 
 compact: Iceberg's built-in rewrite_data_files (bin-pack) and rewrite_manifests per table, timed.
 
@@ -20,6 +20,8 @@ import statistics
 import sys
 import time
 
+# Runs inside the Spark image with scripts/ mounted: ingestion/, scripts/ and scripts/experiments/ are plain
+# directories under /opt/app, not installed packages, so they are added to the import path.
 sys.path.insert(0, "/opt/app/ingestion")
 sys.path.insert(0, "/opt/app/scripts")
 sys.path.insert(0, "/opt/app/scripts/experiments")
@@ -27,7 +29,7 @@ sys.path.insert(0, "/opt/app/scripts/experiments")
 from pyspark.sql import SparkSession  # noqa: E402
 
 import ingest  # noqa: E402
-import query as templates  # noqa: E402
+import query_templates  # noqa: E402
 from table_fingerprint import fingerprint_table  # noqa: E402
 
 WARM_RUNS = 5
@@ -65,10 +67,10 @@ def file_layout(spark, table: str) -> dict:
 
 
 def time_query(spark, namespace: str, template_name: str, raw_params: dict) -> dict:
-    params = templates.parse_params(template_name, raw_params)
+    params = query_templates.parse_params(template_name, raw_params)
     latencies = []
     for _ in range(1 + WARM_RUNS):
-        _, rows, seconds, scan = templates.run(spark, template_name, params, namespace)
+        _, rows, seconds, scan = query_templates.run(spark, template_name, params, namespace)
         latencies.append(round(seconds, 3))
     return {"result_rows": len(rows), "files_selected": scan["files"], "bytes_selected": scan["bytes"],
             "rows_scanned": scan["rows"], "cold_seconds": latencies[0],

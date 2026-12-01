@@ -15,6 +15,8 @@ import time
 from datetime import UTC, date, datetime, timedelta
 
 SQL_DIR = os.path.join(os.path.dirname(os.path.abspath(__file__)), "..", "sql", "queries")
+# run() uses scan_metrics from ingestion/ingest.py. The Spark image has both directories under /opt/app; the API image
+# does not contain ingestion/ and never calls run(), which is why ingest is imported lazily inside run().
 sys.path.insert(0, os.path.join(os.path.dirname(os.path.abspath(__file__)), "..", "ingestion"))
 
 MAX_RANGE_DAYS = 366
@@ -96,7 +98,7 @@ def sql_for(name: str, namespace: str = "lake.health") -> str:
 
 def run(spark, name: str, params: dict, namespace: str = "lake.health"):
     """Execute a validated query. Returns (DataFrame, rows, seconds, scan metrics)."""
-    from ingest import scan_metrics  # same plan-walking helper as ingestion
+    from ingest import scan_metrics  # imported here, not at module level: see the path comment above
 
     started = time.monotonic()
     df = spark.sql(sql_for(name, namespace), args=params)

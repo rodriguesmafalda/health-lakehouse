@@ -14,7 +14,7 @@ from fastapi.testclient import TestClient
 REMOTE = os.environ.get("SPARK_REMOTE")
 pytestmark = pytest.mark.skipif(not REMOTE, reason="needs SPARK_REMOTE (run via docker compose)")
 
-from engine import EngineError  # noqa: E402
+from query_engine import EngineError  # noqa: E402
 from main import Settings, create_app  # noqa: E402
 
 SQL_DIR = os.path.join(os.path.dirname(__file__), "..", "..", "sql")
@@ -40,7 +40,7 @@ def namespace():
     fixture_namespace = f"lake.at_{uuid.uuid4().hex[:8]}"
     run_sql_file(spark, "schema.sql", fixture_namespace)
     run_sql_file(spark, "views.sql", fixture_namespace)
-    # Step 5 resting-HR fixture: minute A = 60, 62 and minute B = 70 -> minute-bucketed 65.5.
+    # Resting heart-rate fixture: minute A = 60, 62 and minute B = 70 -> minute-bucketed 65.5.
     spark.sql(f"""INSERT INTO {fixture_namespace}.heart_rate VALUES
         ('r1', 'u-rest', TIMESTAMP '2026-10-20 08:00:10', 0, 60, 'rest', NULL, NULL, NULL),
         ('r2', 'u-rest', TIMESTAMP '2026-10-20 08:00:40', 0, 62, 'rest', NULL, NULL, NULL),
@@ -92,8 +92,8 @@ def test_schema_exposes_views_columns_and_definitions(client):
     conventions = " ".join(body["conventions"]).lower()
     for phrase in ("do not prune", "missing is not zero", "minute-bucketed", "night_date", "nominal 24-hour"):
         assert phrase in conventions, phrase
-    q6 = next(template for template in body["templates"] if template["name"] == "q6")
-    assert any("not device state" in line for line in q6["description"])
+    coverage_template = next(template for template in body["templates"] if template["name"] == "q6")
+    assert any("not device state" in line for line in coverage_template["description"])
 
 
 def test_valid_sql(client, namespace):

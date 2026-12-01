@@ -9,7 +9,7 @@ RUN pip install --no-cache-dir --root-user-action=ignore -r /app/api/requirement
 
 # Reused, not duplicated: query templates, their parameter validation, and the SQL comments.
 COPY sql /app/sql
-COPY scripts/query.py /app/scripts/query.py
+COPY scripts/query_templates.py /app/scripts/query_templates.py
 COPY api /app/api
 
 WORKDIR /app/api

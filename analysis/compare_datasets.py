@@ -9,7 +9,7 @@ Inputs (none of them committed to the repository):
 
 Output: aggregate statistics only (pooled or across-subject summaries), never individual records.
 
-    python3 -I analysis/eda.py --data-dir data --synthetic synthetic.jsonl --output analysis/results.json
+    python3 -I analysis/compare_datasets.py --data-dir data --synthetic synthetic.jsonl --output analysis/results.json
 """
 
 import argparse

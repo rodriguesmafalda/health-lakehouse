@@ -164,8 +164,8 @@ def test_physiology_is_independent_of_device_settings(users):
     for day in DAYS[:3]:
         unit = build_unit(profile, SEED, day)
         other_unit = build_unit(other_device, SEED, day)
-        assert (unit.context, unit.cadence, unit.hr, unit.sleep_segments) == (
-            other_unit.context, other_unit.cadence, other_unit.hr, other_unit.sleep_segments)
+        assert (unit.context, unit.cadence, unit.heart_rate_bpm, unit.sleep_segments) == (
+            other_unit.context, other_unit.cadence, other_unit.heart_rate_bpm, other_unit.sleep_segments)
 
 
 def test_dst_change_is_handled_with_utc_instants(users):

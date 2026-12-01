@@ -16,8 +16,8 @@ from typing import Literal
 
 from pydantic import BaseModel, ValidationError
 
-import guard
-import query as templates
+import sql_guard
+import query_templates
 
 QUESTION_MAX_CHARS = 500
 SYSTEM_PROMPT_MAX_CHARS = 40_000   # roughly 10k tokens; checked when the prompt is built
@@ -32,7 +32,7 @@ PLAN_JSON_SCHEMA = {
     "required": ["status", "template_name", "template_parameters", "sql", "assumptions", "message"],
     "properties": {
         "status": {"type": "string", "enum": ["query", "clarify", "unsupported"]},
-        "template_name": {"anyOf": [{"type": "string", "enum": sorted(templates.QUERIES)}, {"type": "null"}]},
+        "template_name": {"anyOf": [{"type": "string", "enum": sorted(query_templates.QUERIES)}, {"type": "null"}]},
         "template_parameters": {
             "type": "array",
             "items": {
@@ -85,7 +85,7 @@ class ResolvedQuery:
 
 RULES = """\
 You translate questions about synthetic wearable health data into ONE read-only Spark SQL
-query, or into one of the predefined analytical templates. You never run anything yourself.
+query, or into one of the predefined analytical query_templates. You never run anything yourself.
 
 Output: a JSON object with status, template_name, template_parameters, sql, assumptions, message.
 - status "query": provide template_name with template_parameters (preferred), or sql (fallback).
@@ -205,8 +205,8 @@ def resolve_plan(plan: QueryPlan, namespace: str) -> ResolvedQuery:
         raise PlanError("invalid_model_output", "plan has neither a template nor SQL",
                         "status was query but neither template_name nor sql was provided")
     try:
-        guard.validate(plan.sql, catalog=catalog, namespace=schema_name)
-    except guard.GuardError as exc:
+        sql_guard.validate(plan.sql, catalog=catalog, namespace=schema_name)
+    except sql_guard.GuardError as exc:
         raise PlanError("generated_sql_rejected", f"generated SQL was rejected: {exc.message}",
                         f"the SQL was rejected by the validator: {exc.message}",
                         {"guard_code": exc.code, "sql": plan.sql}) from None
@@ -214,18 +214,18 @@ def resolve_plan(plan: QueryPlan, namespace: str) -> ResolvedQuery:
 
 
 def _resolve_template(plan: QueryPlan, namespace: str) -> ResolvedQuery:
-    if plan.template_name not in templates.QUERIES:
+    if plan.template_name not in query_templates.QUERIES:
         raise PlanError("invalid_template_parameters", f"unknown template {plan.template_name!r}",
                         f"template {plan.template_name!r} does not exist")
     raw_parameters = {parameter.name: parameter.value for parameter in plan.template_parameters}
     try:
-        bound_parameters = templates.parse_params(plan.template_name, raw_parameters)
+        bound_parameters = query_templates.parse_params(plan.template_name, raw_parameters)
     except ValueError as exc:
         raise PlanError("invalid_template_parameters", f"invalid template parameters: {exc}",
                         f"the template parameters were invalid: {exc}",
                         {"template": plan.template_name, "parameters": raw_parameters}) from None
     readable_parameters = {name: (None if value is None else str(value)) for name, value in bound_parameters.items()}
-    return ResolvedQuery(sql=templates.sql_for(plan.template_name, namespace), arguments=bound_parameters,
+    return ResolvedQuery(sql=query_templates.sql_for(plan.template_name, namespace), arguments=bound_parameters,
                          template_name=plan.template_name, template_parameters=readable_parameters)
 
 

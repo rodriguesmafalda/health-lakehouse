@@ -19,6 +19,8 @@ import argparse
 import sys
 from datetime import date
 
+# Runs inside the Spark image, where the code is copied (ingestion, scripts) or mounted (generator) under /opt/app
+# rather than installed as packages. ingest provides the Iceberg helpers; the generator provides the expected ids.
 sys.path.insert(0, "/opt/app/ingestion")
 sys.path.insert(0, "/opt/app/generator")
 

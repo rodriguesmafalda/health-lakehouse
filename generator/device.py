@@ -1,4 +1,4 @@
-"""Layer B: what the watch records, and when it uploads.
+"""Device layer: what the watch records, and when it uploads.
 
 The device never changes physiology. It samples it, records nothing while not worn, and
 delays delivery during connectivity outages (it keeps recording while offline).
@@ -43,15 +43,15 @@ def event_id(metric: str, user_id: str, start_iso: str) -> str:
     return str(uuid.uuid5(NAMESPACE, f"{metric}|{user_id}|{start_iso}"))
 
 
-def offset_minutes(epoch_s: int, tz: ZoneInfo) -> int:
+def offset_minutes(epoch_s: int, time_zone: ZoneInfo) -> int:
     """Local UTC offset, in minutes, at the given instant."""
-    return int(datetime.fromtimestamp(epoch_s, tz).utcoffset().total_seconds() // 60)
+    return int(datetime.fromtimestamp(epoch_s, time_zone).utcoffset().total_seconds() // 60)
 
 
 def device_schedule(profile: UserProfile, seed: int, unit: Unit) -> tuple[list[bool], list[tuple[int, int]], list[int]]:
     """(worn per minute, connectivity outages, upload times) for one unit."""
     rng = rng_for(seed, profile.user_id, unit.day, "device")
-    tz = ZoneInfo(profile.timezone)
+    time_zone = ZoneInfo(profile.timezone)
     minute_count = len(unit.context)
     worn = [True] * minute_count
 
@@ -61,7 +61,7 @@ def device_schedule(profile: UserProfile, seed: int, unit: Unit) -> tuple[list[b
         for minute in range(first_minute, end_minute):
             worn[minute] = False
 
-    charge_start = local_instant(unit.day, profile.charge_hour + rng.gauss(0, 0.3), tz)
+    charge_start = local_instant(unit.day, profile.charge_hour + rng.gauss(0, 0.3), time_zone)
     take_off(charge_start, charge_start + 60 * rng.randint(30, 90))
     if rng.random() >= profile.night_wear_prob:
         take_off(unit.bed, unit.end)
@@ -128,7 +128,7 @@ def generate_unit(profile: UserProfile, seed: int, day: date) -> tuple[list[tupl
     unit = build_unit(profile, seed, day)
     worn, _, syncs = device_schedule(profile, seed, unit)
     rng = rng_for(seed, profile.user_id, day, "sampling")
-    tz = ZoneInfo(profile.timezone)
+    time_zone = ZoneInfo(profile.timezone)
     user_id = profile.user_id
     events: list[tuple[int, str, dict]] = []  # (ready_s, metric, event)
 
@@ -150,8 +150,8 @@ def generate_unit(profile: UserProfile, seed: int, day: date) -> tuple[list[tupl
                 "event_id": event_id("heart_rate", user_id, event_time),
                 "user_id": user_id,
                 "event_time": event_time,
-                "utc_offset_minutes": offset_minutes(reading_s, tz),
-                "bpm": min(220, max(35, round(unit.hr[minute] + rng.gauss(0, 1.5)))),
+                "utc_offset_minutes": offset_minutes(reading_s, time_zone),
+                "bpm": min(220, max(35, round(unit.heart_rate_bpm[minute] + rng.gauss(0, 1.5)))),
                 "activity_context": unit.context[minute],
             }))
         mean_gap_ms = mean_hr_interval_s(profile, unit.context[minute]) * 1000
@@ -162,7 +162,7 @@ def generate_unit(profile: UserProfile, seed: int, day: date) -> tuple[list[tupl
         reading_ms = next_reading_ms
 
     # Steps: contiguous intervals tiling worn time, including zero counts (see step_interval_end).
-    midnight = local_instant(day + timedelta(days=1), 0, tz)
+    midnight = local_instant(day + timedelta(days=1), 0, time_zone)
     minute_count = len(unit.context)
     first_minute = 0
     while first_minute < minute_count:
@@ -178,7 +178,7 @@ def generate_unit(profile: UserProfile, seed: int, day: date) -> tuple[list[tupl
             "user_id": user_id,
             "interval_start": start_iso,
             "interval_end": iso(interval_end * 1_000_000),
-            "utc_offset_minutes": offset_minutes(interval_start, tz),
+            "utc_offset_minutes": offset_minutes(interval_start, time_zone),
             "step_count": sum(unit.cadence[first_minute:end_minute]),
         }))
         first_minute = end_minute
@@ -195,7 +195,7 @@ def generate_unit(profile: UserProfile, seed: int, day: date) -> tuple[list[tupl
                 "session_id": session_id,
                 "stage_start": start_iso,
                 "stage_end": iso(segment_end * 1_000_000),
-                "utc_offset_minutes": offset_minutes(segment_start, tz),
+                "utc_offset_minutes": offset_minutes(segment_start, time_zone),
                 "stage": stage,
             }))
 

@@ -31,11 +31,13 @@ from zoneinfo import ZoneInfo
 
 from fastapi.testclient import TestClient
 
+# This file runs as a script from api/eval/. Add api/ (main, llm_client) and scripts/ (query_templates) to the import
+# path, because neither directory is a package.
 sys.path.insert(0, os.path.join(os.path.dirname(os.path.abspath(__file__)), ".."))
 sys.path.insert(0, os.path.join(os.path.dirname(os.path.abspath(__file__)), "..", "..", "scripts"))
 
-import query as templates  # noqa: E402
-from llm import ANTHROPIC_MAX_TOKENS, LlmError, OpenAICompatibleClient, create_llm_client  # noqa: E402
+import query_templates  # noqa: E402
+from llm_client import ANTHROPIC_MAX_TOKENS, LlmError, OpenAICompatibleClient, create_llm_client  # noqa: E402
 from main import Settings, create_app  # noqa: E402
 
 EVAL_NAMESPACE = "lake.eval"
@@ -197,8 +199,8 @@ def run_reference(engine, reference: dict, latest_data_date: str | None) -> list
     raw_parameters = {}
     for name, value in reference["parameters"].items():
         raw_parameters[name] = latest_data_date if value == "$latest_data_date" else value
-    bound_parameters = templates.parse_params(reference["template"], raw_parameters)
-    sql = templates.sql_for(reference["template"], EVAL_NAMESPACE)
+    bound_parameters = query_templates.parse_params(reference["template"], raw_parameters)
+    sql = query_templates.sql_for(reference["template"], EVAL_NAMESPACE)
     return engine.execute(sql, bound_parameters, REFERENCE_ROW_LIMIT, operation_tag).rows
 
 

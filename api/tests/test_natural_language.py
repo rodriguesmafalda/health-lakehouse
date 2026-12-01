@@ -13,9 +13,9 @@ from datetime import date
 import pytest
 from fastapi.testclient import TestClient
 
-import nl
-from engine import Result
-from llm import LlmError, OpenAICompatibleClient
+import natural_language
+from query_engine import Result
+from llm_client import LlmError, OpenAICompatibleClient
 from main import Settings, create_app
 
 MINIMAL_SCHEMA = {
@@ -261,7 +261,7 @@ def test_concurrent_questions_beyond_the_limit_get_429():
 
 def test_question_length_is_bounded():
     client, _ = make_client(ScriptedLlm([RESTING_HR_PLAN]))
-    status, body = ask(client, "x" * (nl.QUESTION_MAX_CHARS + 1))
+    status, body = ask(client, "x" * (natural_language.QUESTION_MAX_CHARS + 1))
     assert status == 400 and body["error"]["code"] == "invalid_request"
 
 
@@ -278,7 +278,7 @@ def test_provider_errors_do_not_leak_endpoint_or_credentials():
 # ----------------------------------------------------------------------------- prompt construction
 
 def test_system_prompt_is_built_from_the_semantic_metadata():
-    prompt = nl.build_system_prompt(MINIMAL_SCHEMA)
+    prompt = natural_language.build_system_prompt(MINIMAL_SCHEMA)
     for expected in ("Average per minute first", "Missing is not zero", "One heart-rate reading per row.",
                      "q1 (required: user, from, to", "minute-bucketed", "previous calendar week",
                      "latest_data_date", "medical interpretation"):
@@ -286,13 +286,13 @@ def test_system_prompt_is_built_from_the_semantic_metadata():
 
 
 def test_system_prompt_size_is_bounded():
-    huge_schema = {**MINIMAL_SCHEMA, "conventions": ["x" * nl.SYSTEM_PROMPT_MAX_CHARS]}
+    huge_schema = {**MINIMAL_SCHEMA, "conventions": ["x" * natural_language.SYSTEM_PROMPT_MAX_CHARS]}
     with pytest.raises(ValueError, match="system prompt"):
-        nl.build_system_prompt(huge_schema)
+        natural_language.build_system_prompt(huge_schema)
 
 
 def test_plan_schema_lists_exactly_the_templates():
-    template_names = nl.PLAN_JSON_SCHEMA["properties"]["template_name"]["anyOf"][0]["enum"]
+    template_names = natural_language.PLAN_JSON_SCHEMA["properties"]["template_name"]["anyOf"][0]["enum"]
     assert template_names == ["q1", "q2", "q2b", "q3", "q4", "q5", "q6"]
 
 
@@ -305,7 +305,7 @@ class FakeHttpResponse:
 
 
 def test_openai_compatible_client_uses_configured_output_limit_and_keeps_key_in_header(monkeypatch):
-    import llm
+    import llm_client
 
     monkeypatch.setenv("LLM_PROVIDER", "openai_compatible")
     monkeypatch.setenv("LLM_MODEL", "some-model")
@@ -318,8 +318,8 @@ def test_openai_compatible_client_uses_configured_output_limit_and_keeps_key_in_
         sent.update(url=url, body=json, headers=headers)
         return FakeHttpResponse(200, {"choices": [{"message": {"content": "{}"}}]})
 
-    monkeypatch.setattr(llm.httpx, "post", fake_post)
-    client = llm.create_llm_client()
+    monkeypatch.setattr(llm_client.httpx, "post", fake_post)
+    client = llm_client.create_llm_client()
     assert client.generate_json("system", "question", {"type": "object"}, timeout_s=5) == "{}"
     assert sent["body"]["max_tokens"] == 8192
     assert client.usage_records == [{"served_by": "some-model", "input_tokens": 0, "output_tokens": 0,
@@ -329,14 +329,14 @@ def test_openai_compatible_client_uses_configured_output_limit_and_keeps_key_in_
 
 
 def test_openai_compatible_errors_never_include_the_key_or_response_body(monkeypatch):
-    import llm
+    import llm_client
 
     def fake_post(url, json, headers, timeout):
         return FakeHttpResponse(429, {"error": {"message": "quota exceeded for key test-key-not-real"}})
 
-    monkeypatch.setattr(llm.httpx, "post", fake_post)
-    client = llm.OpenAICompatibleClient(base_url="https://example.invalid/v1", model="m", api_key="test-key-not-real")
-    with pytest.raises(llm.LlmError) as raised:
+    monkeypatch.setattr(llm_client.httpx, "post", fake_post)
+    client = llm_client.OpenAICompatibleClient(base_url="https://example.invalid/v1", model="m", api_key="test-key-not-real")
+    with pytest.raises(llm_client.LlmError) as raised:
         client.generate_json("system", "question", {"type": "object"}, timeout_s=5)
     assert raised.value.code == "llm_rate_limited" and "429" in raised.value.message
     assert "test-key-not-real" not in raised.value.message and "quota exceeded for key" not in raised.value.message

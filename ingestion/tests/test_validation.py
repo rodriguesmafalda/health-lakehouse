@@ -25,7 +25,7 @@ def test_sql_uuid5_matches_python_and_generator(spark):
     for name in names:
         got = spark.sql(f"SELECT {ingest.uuid5_sql(repr(name))} AS id").first().id
         assert got == str(uuid.uuid5(GENERATOR_NAMESPACE, name))
-    generator_sample = "6b509be1-758a-5872-b662-b1492e6d2045"  # from the Step 2 generator output
+    generator_sample = "6b509be1-758a-5872-b662-b1492e6d2045"  # an id produced by the generator
     assert str(uuid.uuid5(GENERATOR_NAMESPACE, names[0])) == generator_sample
 
 

@@ -1,0 +1,61 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 760 424" width="760" height="424" font-family="-apple-system, 'Segoe UI', Helvetica, Arial, sans-serif" role="img">
+<rect width="760" height="424" fill="#fcfcfb"/>
+<text x="20" y="28" font-size="15" fill="#0b0b0b" font-weight="600" text-anchor="start">Compaction sped up every query, but single-user queries select about 4× more rows</text>
+<text x="20" y="48" font-size="11.5" fill="#52514e" font-weight="normal" text-anchor="start">Left: warm median latency (5 runs). Right: rows selected after ÷ before (1× = unchanged). Same queries and results.</text>
+<text x="20" y="64" font-size="11.5" fill="#52514e" font-weight="normal" text-anchor="start">Workload: 50 users × 30 days in `lake.storage`, laptop. Rows are selected at planning; actual storage reads were not measured.</text>
+<rect x="20" y="90" width="12" height="12" rx="2" fill="#eb6834"/>
+<text x="38" y="100" font-size="12" fill="#52514e" font-weight="normal" text-anchor="start">Before compaction</text>
+<rect x="179" y="90" width="12" height="12" rx="2" fill="#2a78d6"/>
+<text x="197" y="100" font-size="12" fill="#52514e" font-weight="normal" text-anchor="start">After compaction</text>
+<line x1="160.0" y1="144" x2="160.0" y2="356" stroke="#e6e5e1" stroke-width="1"/>
+<text x="160.0" y="372" font-size="10.5" fill="#52514e" font-weight="normal" text-anchor="middle">0.00 s</text>
+<line x1="223.33333333333334" y1="144" x2="223.33333333333334" y2="356" stroke="#e6e5e1" stroke-width="1"/>
+<text x="223.33333333333334" y="372" font-size="10.5" fill="#52514e" font-weight="normal" text-anchor="middle">1.00 s</text>
+<line x1="286.6666666666667" y1="144" x2="286.6666666666667" y2="356" stroke="#e6e5e1" stroke-width="1"/>
+<text x="286.6666666666667" y="372" font-size="10.5" fill="#52514e" font-weight="normal" text-anchor="middle">2.00 s</text>
+<line x1="350.0" y1="144" x2="350.0" y2="356" stroke="#e6e5e1" stroke-width="1"/>
+<text x="350.0" y="372" font-size="10.5" fill="#52514e" font-weight="normal" text-anchor="middle">3.00 s</text>
+<text x="255.0" y="390" font-size="10.5" fill="#52514e" font-weight="normal" text-anchor="middle">warm median latency (s)</text>
+<text x="150" y="171.5" font-size="12" fill="#0b0b0b" font-weight="normal" text-anchor="end">q5: all users, 7 d</text>
+<path d="M160,150.0 H255.35666666666668 Q258.3566666666667,150.0 258.3566666666667,153.0 V163.0 Q258.3566666666667,166.0 255.35666666666668,166.0 H160 Z" fill="#eb6834"><title>q5: all users, 7 d: warm median 1.553 s before</title></path>
+<text x="264.3566666666667" y="162.0" font-size="11.5" fill="#0b0b0b" font-weight="normal" text-anchor="start">1.55 s</text>
+<path d="M160,169.0 H194.30333333333334 Q197.30333333333334,169.0 197.30333333333334,172.0 V182.0 Q197.30333333333334,185.0 194.30333333333334,185.0 H160 Z" fill="#2a78d6"><title>q5: all users, 7 d: warm median 0.589 s after</title></path>
+<text x="203.30333333333334" y="181.0" font-size="11.5" fill="#0b0b0b" font-weight="normal" text-anchor="start">0.59 s</text>
+<text x="150" y="226.5" font-size="12" fill="#0b0b0b" font-weight="normal" text-anchor="end">q6: all users, 7 d</text>
+<path d="M160,205.0 H335.98 Q338.98,205.0 338.98,208.0 V218.0 Q338.98,221.0 335.98,221.0 H160 Z" fill="#eb6834"><title>q6: all users, 7 d: warm median 2.826 s before</title></path>
+<text x="344.98" y="217.0" font-size="11.5" fill="#0b0b0b" font-weight="normal" text-anchor="start">2.83 s</text>
+<path d="M160,224.0 H259.5366666666667 Q262.5366666666667,224.0 262.5366666666667,227.0 V237.0 Q262.5366666666667,240.0 259.5366666666667,240.0 H160 Z" fill="#2a78d6"><title>q6: all users, 7 d: warm median 1.619 s after</title></path>
+<text x="268.5366666666667" y="236.0" font-size="11.5" fill="#0b0b0b" font-weight="normal" text-anchor="start">1.62 s</text>
+<text x="150" y="281.5" font-size="12" fill="#0b0b0b" font-weight="normal" text-anchor="end">q1: one user, 7 d</text>
+<path d="M160,260.0 H191.13666666666666 Q194.13666666666666,260.0 194.13666666666666,263.0 V273.0 Q194.13666666666666,276.0 191.13666666666666,276.0 H160 Z" fill="#eb6834"><title>q1: one user, 7 d: warm median 0.539 s before</title></path>
+<text x="200.13666666666666" y="272.0" font-size="11.5" fill="#0b0b0b" font-weight="normal" text-anchor="start">0.54 s</text>
+<path d="M160,279.0 H174.92333333333335 Q177.92333333333335,279.0 177.92333333333335,282.0 V292.0 Q177.92333333333335,295.0 174.92333333333335,295.0 H160 Z" fill="#2a78d6"><title>q1: one user, 7 d: warm median 0.283 s after</title></path>
+<text x="183.92333333333335" y="291.0" font-size="11.5" fill="#0b0b0b" font-weight="normal" text-anchor="start">0.28 s</text>
+<text x="150" y="336.5" font-size="12" fill="#0b0b0b" font-weight="normal" text-anchor="end">q2b: one user, 45 min</text>
+<path d="M160,315.0 H165.74 Q168.74,315.0 168.74,318.0 V328.0 Q168.74,331.0 165.74,331.0 H160 Z" fill="#eb6834"><title>q2b: one user, 45 min: warm median 0.138 s before</title></path>
+<text x="174.74" y="327.0" font-size="11.5" fill="#0b0b0b" font-weight="normal" text-anchor="start">0.14 s</text>
+<path d="M160,334.0 H164.28333333333333 Q167.28333333333333,334.0 167.28333333333333,337.0 V347.0 Q167.28333333333333,350.0 164.28333333333333,350.0 H160 Z" fill="#2a78d6"><title>q2b: one user, 45 min: warm median 0.115 s after</title></path>
+<text x="173.28333333333333" y="346.0" font-size="11.5" fill="#0b0b0b" font-weight="normal" text-anchor="start">0.12 s</text>
+<line x1="430.0" y1="144" x2="430.0" y2="356" stroke="#e6e5e1" stroke-width="1"/>
+<text x="430.0" y="372" font-size="10.5" fill="#52514e" font-weight="normal" text-anchor="middle">0.0×</text>
+<line x1="480.0" y1="144" x2="480.0" y2="356" stroke="#e6e5e1" stroke-width="1"/>
+<text x="480.0" y="372" font-size="10.5" fill="#52514e" font-weight="normal" text-anchor="middle">1.0×</text>
+<line x1="530.0" y1="144" x2="530.0" y2="356" stroke="#e6e5e1" stroke-width="1"/>
+<text x="530.0" y="372" font-size="10.5" fill="#52514e" font-weight="normal" text-anchor="middle">2.0×</text>
+<line x1="580.0" y1="144" x2="580.0" y2="356" stroke="#e6e5e1" stroke-width="1"/>
+<text x="580.0" y="372" font-size="10.5" fill="#52514e" font-weight="normal" text-anchor="middle">3.0×</text>
+<line x1="630.0" y1="144" x2="630.0" y2="356" stroke="#e6e5e1" stroke-width="1"/>
+<text x="630.0" y="372" font-size="10.5" fill="#52514e" font-weight="normal" text-anchor="middle">4.0×</text>
+<text x="555.0" y="390" font-size="10.5" fill="#52514e" font-weight="normal" text-anchor="middle">rows selected, after ÷ before</text>
+<path d="M430,159.5 H478.16870402709424 Q481.16870402709424,159.5 481.16870402709424,162.5 V172.5 Q481.16870402709424,175.5 478.16870402709424,175.5 H430 Z" fill="#2a78d6"><title>q5: all users, 7 d: 377,940 rows selected before, 386,774 after</title></path>
+<text x="487.16870402709424" y="171.5" font-size="11.5" fill="#0b0b0b" font-weight="normal" text-anchor="start">1.0×</text>
+<path d="M430,214.5 H478.20273506310684 Q481.20273506310684,214.5 481.20273506310684,217.5 V227.5 Q481.20273506310684,230.5 478.20273506310684,230.5 H430 Z" fill="#2a78d6"><title>q6: all users, 7 d: 537,026 rows selected before, 549,944 after</title></path>
+<text x="487.20273506310684" y="226.5" font-size="11.5" fill="#0b0b0b" font-weight="normal" text-anchor="start">1.0×</text>
+<path d="M430,269.5 H642.5642500445871 Q645.5642500445871,269.5 645.5642500445871,272.5 V282.5 Q645.5642500445871,285.5 642.5642500445871,285.5 H430 Z" fill="#2a78d6"><title>q1: one user, 7 d: 44,856 rows selected before, 193,387 after</title></path>
+<text x="651.5642500445871" y="281.5" font-size="11.5" fill="#0b0b0b" font-weight="normal" text-anchor="start">4.3×</text>
+<path d="M430,324.5 H632.7072515666965 Q635.7072515666965,324.5 635.7072515666965,327.5 V337.5 Q635.7072515666965,340.5 632.7072515666965,340.5 H430 Z" fill="#2a78d6"><title>q2b: one user, 45 min: 2,234 rows selected before, 9,191 after</title></path>
+<text x="641.7072515666965" y="336.5" font-size="11.5" fill="#0b0b0b" font-weight="normal" text-anchor="start">4.1×</text>
+<text x="430" y="130" font-size="12" fill="#0b0b0b" font-weight="600" text-anchor="start">Rows selected</text>
+<text x="20" y="130" font-size="12" fill="#0b0b0b" font-weight="600" text-anchor="start">Warm latency</text>
+<text x="20" y="410" font-size="10.5" fill="#52514e" font-weight="normal" text-anchor="start">Source: docs/deep-dives/results/storage/{before,after}_compaction.json. Single run on a laptop.</text>
+</svg>

@@ -1,4 +1,4 @@
-"""Shared Spark Connect execution path for the HTTP API (and the future NL layer).
+"""Shared Spark Connect execution path for the HTTP API and the natural-language layer.
 
 One Spark Connect session per Engine, created lazily and recreated after connection loss.
 The session's namespace is set once at creation and never changed by requests. Each query

@@ -36,7 +36,7 @@ jobs:
         run: python -m pytest -q tests/test_correctness.py tests/test_plausibility.py
       - name: API without Spark (guard, NL layer, evaluation runner, serialization)
         working-directory: api
-        run: python -m pytest -q tests/test_guard.py tests/test_nl.py tests/test_eval_runner.py tests/test_serialization.py
+        run: python -m pytest -q tests/test_sql_guard.py tests/test_natural_language.py tests/test_eval_runner.py tests/test_serialization.py
 
   integration:
     name: Integration (Kafka, Spark + Iceberg, Spark Connect API, smoke)
@@ -46,7 +46,7 @@ jobs:
     steps:
       - uses: actions/checkout@v4
       - name: Build images
-        run: docker compose --profile test --profile api build
+        run: docker compose --profile test build
       - name: Generator against Kafka
         run: docker compose --profile test run --rm generator-test -q
       - name: Ingestion and analytical queries (Spark + Iceberg)
@@ -57,10 +57,10 @@ jobs:
         run: ./scripts/smoke.sh
       - name: Logs on failure
         if: failure()
-        run: docker compose --profile test --profile api logs --tail 200
+        run: docker compose --profile test logs --tail 200
       - name: Clean up
         if: always()
-        run: docker compose --profile test --profile api --profile smoke down -v
+        run: docker compose --profile test --profile smoke down -v
 
   reliability:
     name: Reliability deep dive (crash after commit, replay, bad input)

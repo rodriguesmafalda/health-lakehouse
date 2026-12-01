@@ -20,15 +20,16 @@ from fastapi.responses import JSONResponse
 from pydantic import BaseModel, Field
 from starlette.exceptions import HTTPException as StarletteHTTPException
 
-# scripts/ holds query.py: the same template files and parameter validation as the CLI.
-# It must be importable before nl, which uses it too.
+# query_templates.py lives in scripts/ (the CLI) and is copied next to api/ in the API image, so the HTTP API,
+# the CLI and the evaluation runner share one set of query templates and parameter validation. It is not part of
+# this package, hence the path entry; it must come before the imports below because natural_language uses it too.
 sys.path.insert(0, os.path.join(os.path.dirname(os.path.abspath(__file__)), "..", "scripts"))
 
-import guard  # noqa: E402
-import nl  # noqa: E402
-import query as templates  # noqa: E402
-from engine import Engine, EngineError  # noqa: E402
-from llm import LlmClient, LlmError, create_llm_client  # noqa: E402
+import natural_language  # noqa: E402
+import query_templates  # noqa: E402
+import sql_guard  # noqa: E402
+from llm_client import LlmClient, LlmError, create_llm_client  # noqa: E402
+from query_engine import Engine, EngineError  # noqa: E402
 
 SQL_DIR = os.path.join(os.path.dirname(os.path.abspath(__file__)), "..", "sql")
 VIEWS = ("hr_readings", "steps_intervals", "sleep_segments", "sleep_sessions")
@@ -69,7 +70,7 @@ class ApiError(Exception):
 
 
 class QueryRequest(BaseModel):
-    sql: str = Field(min_length=1, max_length=guard.MAX_SQL_CHARS)
+    sql: str = Field(min_length=1, max_length=sql_guard.MAX_SQL_CHARS)
     max_rows: int | None = Field(default=None, ge=1)
     timeout_s: float | None = Field(default=None, gt=0)
 
@@ -82,7 +83,7 @@ class TemplateRequest(BaseModel):
 
 
 class AskRequest(BaseModel):
-    question: str = Field(min_length=1, max_length=nl.QUESTION_MAX_CHARS)
+    question: str = Field(min_length=1, max_length=natural_language.QUESTION_MAX_CHARS)
     max_rows: int | None = Field(default=None, ge=1)
 
 
@@ -132,8 +133,8 @@ def create_app(settings: Settings | None = None, engine: Engine | None = None,
     async def handle_api_error(_: Request, error: ApiError):
         return JSONResponse(error_body(error.code, error.message, error.details), status_code=error.status)
 
-    @app.exception_handler(guard.GuardError)
-    async def handle_guard_error(_: Request, error: guard.GuardError):
+    @app.exception_handler(sql_guard.GuardError)
+    async def handle_guard_error(_: Request, error: sql_guard.GuardError):
         return JSONResponse(error_body(error.code, error.message), status_code=error.status)
 
     @app.exception_handler(EngineError)
@@ -216,7 +217,7 @@ def create_app(settings: Settings | None = None, engine: Engine | None = None,
 
         await question_slots.acquire()
         worker = asyncio.ensure_future(asyncio.to_thread(
-            llm_client.generate_json, app.state.system_prompt, user_message, nl.PLAN_JSON_SCHEMA, remaining_s))
+            llm_client.generate_json, app.state.system_prompt, user_message, natural_language.PLAN_JSON_SCHEMA, remaining_s))
         worker.add_done_callback(lambda finished: _release_slot(question_slots, finished))
         try:
             # The client's own timeout (remaining_s) normally fires first; the margin covers thread start-up.
@@ -234,7 +235,7 @@ def create_app(settings: Settings | None = None, engine: Engine | None = None,
                 description_rows = spark.sql(f"DESCRIBE TABLE EXTENDED {settings.namespace}.{name}").collect()
                 relations.append(_describe_relation(name, kind, description_rows))
         template_descriptions = []
-        for template_name, (file_name, required, optional) in templates.QUERIES.items():
+        for template_name, (file_name, required, optional) in query_templates.QUERIES.items():
             template_descriptions.append({
                 "name": template_name, "file": file_name, "required": list(required), "optional": list(optional),
                 "description": leading_comment_lines(os.path.join(SQL_DIR, "queries", file_name))})
@@ -245,7 +246,7 @@ def create_app(settings: Settings | None = None, engine: Engine | None = None,
             "templates": template_descriptions,
             "limits": {"default_rows": settings.default_rows, "max_rows": settings.max_rows,
                        "timeout_s": settings.query_timeout_s, "max_concurrent": settings.max_concurrent_queries,
-                       "max_sql_chars": guard.MAX_SQL_CHARS,
+                       "max_sql_chars": sql_guard.MAX_SQL_CHARS,
                        "note": "LIMIT and max_rows cap returned rows, not data scanned."},
         }
 
@@ -292,22 +293,22 @@ def create_app(settings: Settings | None = None, engine: Engine | None = None,
 
     @app.post("/query")
     async def run_sql_query(body: QueryRequest):
-        guard.validate(body.sql, catalog=catalog, namespace=schema_name)
+        sql_guard.validate(body.sql, catalog=catalog, namespace=schema_name)
         row_limit, timeout_s = resolve_limits(body.max_rows, body.timeout_s)
         return await run_query_bounded(body.sql, None, row_limit, timeout_s)
 
     @app.post("/query/template")
     async def run_template_query(body: TemplateRequest):
-        if body.name not in templates.QUERIES:
+        if body.name not in query_templates.QUERIES:
             raise ApiError("unknown_template", f"unknown template {body.name!r}", 404,
-                           {"available": sorted(templates.QUERIES)})
+                           {"available": sorted(query_templates.QUERIES)})
         raw_parameters = {name: str(value) for name, value in body.params.items() if value is not None}
         try:
-            bound_parameters = templates.parse_params(body.name, raw_parameters)
+            bound_parameters = query_templates.parse_params(body.name, raw_parameters)
         except ValueError as error:
             raise ApiError("invalid_parameters", str(error), 400) from None
         row_limit, timeout_s = resolve_limits(body.max_rows, body.timeout_s)
-        result = await run_query_bounded(templates.sql_for(body.name, settings.namespace), bound_parameters,
+        result = await run_query_bounded(query_templates.sql_for(body.name, settings.namespace), bound_parameters,
                                          row_limit, timeout_s)
         return {**result, "template": body.name}
 
@@ -320,7 +321,7 @@ def create_app(settings: Settings | None = None, engine: Engine | None = None,
         row_limit, _ = resolve_limits(body.max_rows, None)
 
         if app.state.system_prompt is None:
-            app.state.system_prompt = nl.build_system_prompt(await get_schema())
+            app.state.system_prompt = natural_language.build_system_prompt(await get_schema())
         today = settings.today or datetime.now(UTC).date()
         latest_data_date = await get_latest_data_date(deadline)
 
@@ -330,7 +331,7 @@ def create_app(settings: Settings | None = None, engine: Engine | None = None,
         response = {
             "status": PLAN_STATUS_TO_RESPONSE_STATUS[plan.status],
             "question": body.question,
-            "plan": nl.describe_resolved_query(resolved_query),
+            "plan": natural_language.describe_resolved_query(resolved_query),
             "sql": resolved_query.sql if resolved_query else None,
             "assumptions": plan.assumptions,
             "message": plan.message,
@@ -351,22 +352,22 @@ def create_app(settings: Settings | None = None, engine: Engine | None = None,
         return response
 
     async def plan_question(question: str, today: date, latest_data_date: date | None,
-                            deadline: float) -> tuple[nl.QueryPlan, nl.ResolvedQuery | None, int, int]:
+                            deadline: float) -> tuple[natural_language.QueryPlan, natural_language.ResolvedQuery | None, int, int]:
         """Ask the model for a plan; on an unusable plan, give it one bounded chance to repair it."""
         maximum_attempts = 1 + settings.plan_repair_attempts
         feedback = None
         llm_latency_ms = 0
-        last_problem: nl.PlanError | None = None
+        last_problem: natural_language.PlanError | None = None
         for attempt in range(1, maximum_attempts + 1):
-            user_message = nl.build_user_message(question, today, latest_data_date, feedback)
+            user_message = natural_language.build_user_message(question, today, latest_data_date, feedback)
             call_started = time.monotonic()
             raw_output = await generate_plan_bounded(user_message, deadline)
             llm_latency_ms += round((time.monotonic() - call_started) * 1000)
             try:
-                plan = nl.parse_plan(raw_output)
-                resolved_query = nl.resolve_plan(plan, settings.namespace) if plan.status == "query" else None
+                plan = natural_language.parse_plan(raw_output)
+                resolved_query = natural_language.resolve_plan(plan, settings.namespace) if plan.status == "query" else None
                 return plan, resolved_query, attempt, llm_latency_ms
-            except nl.PlanError as problem:
+            except natural_language.PlanError as problem:
                 log.info("plan rejected attempt=%d code=%s", attempt, problem.code)
                 last_problem = problem
                 feedback = problem.feedback

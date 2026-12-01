@@ -1,4 +1,4 @@
-"""Step 0 compatibility smoke test.
+"""Stack compatibility smoke test.
 
 Checks that Spark 4.0 + Kafka + Iceberg REST catalog + SeaweedFS (S3) work together,
 and that the planned ingestion pattern (dedupe micro-batch -> MERGE) is idempotent.

@@ -18,7 +18,7 @@ SPARK_SCRIPT=(docker compose --profile test run --rm --no-deps
               -v "$PWD/$RESULTS":/results --entrypoint /opt/spark/bin/spark-submit ingestion-test)
 
 log() { echo "== $(date -u +%H:%M:%S) $*" | tee -a "$RESULTS/run.log"; }
-storage() { "${SPARK_SCRIPT[@]}" /opt/app/scripts/experiments/storage.py "$@" 2>/dev/null \
+storage() { "${SPARK_SCRIPT[@]}" /opt/app/scripts/experiments/storage_layout_metrics.py "$@" 2>/dev/null \
             | grep -E "^(LAYOUT|QUERY|PRUNING|COMPACTION)" >> "$RESULTS/run.log"; }
 
 # Start from an empty results directory: files from an earlier run (possibly owned by

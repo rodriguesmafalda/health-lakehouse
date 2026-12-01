@@ -6,10 +6,11 @@ import sys
 
 import pytest
 
+# run_eval.py lives in api/eval/, which is not on pytest's pythonpath (see pytest.ini).
 sys.path.insert(0, os.path.join(os.path.dirname(os.path.dirname(os.path.abspath(__file__))), "eval"))
 
 import run_eval  # noqa: E402
-from llm import LlmError  # noqa: E402
+from llm_client import LlmError  # noqa: E402
 
 
 class FakeClock:

@@ -1,0 +1,52 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 760 382" width="760" height="382" font-family="-apple-system, 'Segoe UI', Helvetica, Arial, sans-serif" role="img">
+<rect width="760" height="382" fill="#fcfcfb"/>
+<text x="20" y="28" font-size="15" fill="#0b0b0b" font-weight="600" text-anchor="start">Original sleep-stage heart-rate offsets were exaggerated; the update brought them closer</text>
+<text x="20" y="48" font-size="11.5" fill="#52514e" font-weight="normal" text-anchor="start">Median heart rate of each stage minus the same subject&#x27;s N2 median (bpm). Workload: PhysioNet sleep-accel (optical wrist</text>
+<text x="20" y="64" font-size="11.5" fill="#52514e" font-weight="normal" text-anchor="start">heart rate, 30-s epochs) vs the small profile (10 users, seed 42). Device-specific: not a physiological reference.</text>
+<rect x="20" y="90" width="12" height="12" rx="2" fill="#2a78d6"/>
+<text x="38" y="100" font-size="12" fill="#52514e" font-weight="normal" text-anchor="start">Real (PhysioNet, 31 subjects)</text>
+<rect x="263" y="90" width="12" height="12" rx="2" fill="#eb6834"/>
+<text x="281" y="100" font-size="12" fill="#52514e" font-weight="normal" text-anchor="start">Original generator (10 users)</text>
+<rect x="506" y="90" width="12" height="12" rx="2" fill="#1baf7a"/>
+<text x="524" y="100" font-size="12" fill="#52514e" font-weight="normal" text-anchor="start">Updated generator (10 users)</text>
+<line x1="150.0" y1="128" x2="150.0" y2="312" stroke="#e6e5e1" stroke-width="1"/>
+<text x="150.0" y="330" font-size="10.5" fill="#52514e" font-weight="normal" text-anchor="middle">-4</text>
+<line x1="280.0" y1="128" x2="280.0" y2="312" stroke="#52514e" stroke-width="1"/>
+<text x="280.0" y="330" font-size="10.5" fill="#52514e" font-weight="normal" text-anchor="middle">0</text>
+<line x1="410.0" y1="128" x2="410.0" y2="312" stroke="#e6e5e1" stroke-width="1"/>
+<text x="410.0" y="330" font-size="10.5" fill="#52514e" font-weight="normal" text-anchor="middle">+4</text>
+<line x1="540.0" y1="128" x2="540.0" y2="312" stroke="#e6e5e1" stroke-width="1"/>
+<text x="540.0" y="330" font-size="10.5" fill="#52514e" font-weight="normal" text-anchor="middle">+8</text>
+<line x1="670.0" y1="128" x2="670.0" y2="312" stroke="#e6e5e1" stroke-width="1"/>
+<text x="670.0" y="330" font-size="10.5" fill="#52514e" font-weight="normal" text-anchor="middle">+12</text>
+<text x="410.0" y="348" font-size="10.5" fill="#52514e" font-weight="normal" text-anchor="middle">stage median minus N2 median (bpm)</text>
+<text x="136" y="158" font-size="12" fill="#0b0b0b" font-weight="normal" text-anchor="end">Wake</text>
+<circle cx="345.0" cy="144" r="4.5" fill="#2a78d6" stroke="#fcfcfb" stroke-width="1.5"><title>Real (PhysioNet, 31 subjects): +2.0 bpm</title></circle>
+<text x="354.0" y="148" font-size="10.5" fill="#0b0b0b" font-weight="normal" text-anchor="start">+2.0</text>
+<circle cx="605.0" cy="154" r="4.5" fill="#eb6834" stroke="#fcfcfb" stroke-width="1.5"><title>Original generator (10 users): +10.0 bpm</title></circle>
+<text x="614.0" y="158" font-size="10.5" fill="#0b0b0b" font-weight="normal" text-anchor="start">+10.0</text>
+<circle cx="393.75" cy="164" r="4.5" fill="#1baf7a" stroke="#fcfcfb" stroke-width="1.5"><title>Updated generator (10 users): +3.5 bpm</title></circle>
+<text x="402.75" y="168" font-size="10.5" fill="#0b0b0b" font-weight="normal" text-anchor="start">+3.5</text>
+<text x="136" y="204" font-size="12" fill="#0b0b0b" font-weight="normal" text-anchor="end">N1</text>
+<circle cx="280.0" cy="190" r="4.5" fill="#2a78d6" stroke="#fcfcfb" stroke-width="1.5"><title>Real (PhysioNet, 31 subjects): +0.0 bpm</title></circle>
+<text x="289.0" y="194" font-size="10.5" fill="#0b0b0b" font-weight="normal" text-anchor="start">+0.0</text>
+<circle cx="385.625" cy="200" r="4.5" fill="#eb6834" stroke="#fcfcfb" stroke-width="1.5"><title>Original generator (10 users): +3.2 bpm</title></circle>
+<text x="394.625" y="204" font-size="10.5" fill="#0b0b0b" font-weight="normal" text-anchor="start">+3.2</text>
+<circle cx="312.5" cy="210" r="4.5" fill="#1baf7a" stroke="#fcfcfb" stroke-width="1.5"><title>Updated generator (10 users): +1.0 bpm</title></circle>
+<text x="321.5" y="214" font-size="10.5" fill="#0b0b0b" font-weight="normal" text-anchor="start">+1.0</text>
+<text x="136" y="250" font-size="12" fill="#0b0b0b" font-weight="normal" text-anchor="end">N3</text>
+<circle cx="328.75" cy="236" r="4.5" fill="#2a78d6" stroke="#fcfcfb" stroke-width="1.5"><title>Real (PhysioNet, 31 subjects): +1.5 bpm</title></circle>
+<text x="337.75" y="240" font-size="10.5" fill="#0b0b0b" font-weight="normal" text-anchor="start">+1.5</text>
+<circle cx="215.0" cy="246" r="4.5" fill="#eb6834" stroke="#fcfcfb" stroke-width="1.5"><title>Original generator (10 users): -2.0 bpm</title></circle>
+<text x="224.0" y="250" font-size="10.5" fill="#0b0b0b" font-weight="normal" text-anchor="start">-2.0</text>
+<circle cx="280.0" cy="256" r="4.5" fill="#1baf7a" stroke="#fcfcfb" stroke-width="1.5"><title>Updated generator (10 users): +0.0 bpm</title></circle>
+<text x="289.0" y="260" font-size="10.5" fill="#0b0b0b" font-weight="normal" text-anchor="start">+0.0</text>
+<text x="136" y="296" font-size="12" fill="#0b0b0b" font-weight="normal" text-anchor="end">REM</text>
+<circle cx="345.0" cy="282" r="4.5" fill="#2a78d6" stroke="#fcfcfb" stroke-width="1.5"><title>Real (PhysioNet, 31 subjects): +2.0 bpm</title></circle>
+<text x="354.0" y="286" font-size="10.5" fill="#0b0b0b" font-weight="normal" text-anchor="start">+2.0</text>
+<circle cx="377.5" cy="292" r="4.5" fill="#eb6834" stroke="#fcfcfb" stroke-width="1.5"><title>Original generator (10 users): +3.0 bpm</title></circle>
+<text x="386.5" y="296" font-size="10.5" fill="#0b0b0b" font-weight="normal" text-anchor="start">+3.0</text>
+<circle cx="328.75" cy="302" r="4.5" fill="#1baf7a" stroke="#fcfcfb" stroke-width="1.5"><title>Updated generator (10 users): +1.5 bpm</title></circle>
+<text x="337.75" y="306" font-size="10.5" fill="#0b0b0b" font-weight="normal" text-anchor="start">+1.5</text>
+<text x="20" y="368" font-size="10.5" fill="#52514e" font-weight="normal" text-anchor="start">Source: analysis/results.json, analysis/results-original-generator.json. Real N3 is slightly above N2; the cause is unknown.</text>
+</svg>

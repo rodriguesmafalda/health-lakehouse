@@ -1,5 +1,5 @@
 #!/usr/bin/env bash
-# Step 0 smoke test: run the checks, restart the catalog, verify persistence,
+# Stack compatibility smoke test: run the checks, restart the catalog, verify persistence,
 # and sample container memory while it runs.
 set -euo pipefail
 cd "$(dirname "$0")/.."

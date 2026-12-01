@@ -1,4 +1,4 @@
-"""Layer A: what physically happens to a user. No device behaviour here.
+"""Physiology layer: what physically happens to a user. No device behaviour here.
 
 A generation unit is one user on one local date d: from waking on d (end of night d-1) to
 waking on d+1 (end of night d). The night therefore belongs to the date the user went to bed,
@@ -42,13 +42,13 @@ class Unit:
     end: int                  # wake on `day + 1`
     context: list[str]        # per minute: rest | walk | workout | sleep
     cadence: list[int]        # steps per minute
-    hr: list[float]           # underlying heart rate per minute
+    heart_rate_bpm: list[float]  # underlying heart rate per minute
     sleep_segments: list[tuple[int, int, str]]  # (start, end, stage), 30-s resolution
 
 
-def local_instant(day: date, hours: float, tz: ZoneInfo) -> int:
+def local_instant(day: date, hours: float, time_zone: ZoneInfo) -> int:
     """UTC epoch seconds of the local wall-clock time `hours` after midnight of `day`, on the minute grid."""
-    wall_clock = datetime.combine(day, time(), tzinfo=tz) + timedelta(hours=hours)
+    wall_clock = datetime.combine(day, time(), tzinfo=time_zone) + timedelta(hours=hours)
     return round(wall_clock.timestamp() / 60) * 60
 
 
@@ -125,7 +125,7 @@ def sleep_stages(profile: UserProfile, seed: int, day: date, bedtime: int, wake:
 
 
 def build_unit(profile: UserProfile, seed: int, day: date) -> Unit:
-    tz = ZoneInfo(profile.timezone)
+    time_zone = ZoneInfo(profile.timezone)
     start = sleep_window(profile, seed, day - timedelta(days=1))[1]
     bedtime, end = sleep_window(profile, seed, day)
     minute_count = (end - start) // 60
@@ -143,7 +143,7 @@ def build_unit(profile: UserProfile, seed: int, day: date) -> Unit:
                 context[minute] = label
 
     if rng.random() < profile.workout_days_per_week / 7:
-        workout_start = local_instant(day, profile.workout_hour + rng.gauss(0, 0.5), tz)
+        workout_start = local_instant(day, profile.workout_hour + rng.gauss(0, 0.5), time_zone)
         place("workout", workout_start, rng.randint(30, 75))
     walk_bouts = max(0, round(rng.gauss(WALK_BOUTS_PER_DAY[profile.activity_level], 2.5)))
     walk_cadence_by_minute = {}
@@ -184,10 +184,10 @@ def build_unit(profile: UserProfile, seed: int, day: date) -> Unit:
     workout_fraction = min(0.9, WORKOUT_HRR_FRACTION[profile.workout_type] * profile.workout_effort)
     workout_hr = profile.resting_hr + workout_fraction * hr_reserve
     day_offset = rng.gauss(0, 2.0)  # day-to-day variation (sleep debt, hydration, ...)
-    hr: list[float] = []
+    heart_rate_bpm: list[float] = []
     current_hr = None
     for minute, activity in enumerate(context):
-        local_time = datetime.fromtimestamp(start + 60 * minute, tz)
+        local_time = datetime.fromtimestamp(start + 60 * minute, time_zone)
         local_hour = local_time.hour + local_time.minute / 60
         circadian = -3 * math.cos(2 * math.pi * (local_hour - 4) / 24)  # lowest ~04:00
         if activity == "sleep":
@@ -203,6 +203,6 @@ def build_unit(profile: UserProfile, seed: int, day: date) -> Unit:
             current_hr = target
         else:
             current_hr = current_hr + 0.5 * (target - current_hr) + rng.gauss(0, 1.5)
-        hr.append(current_hr)
+        heart_rate_bpm.append(current_hr)
 
-    return Unit(day, start, bedtime, end, context, cadence, hr, segments)
+    return Unit(day, start, bedtime, end, context, cadence, heart_rate_bpm, segments)

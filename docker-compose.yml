@@ -179,11 +179,10 @@ services:
     entrypoint: ["python", "-m", "pytest"]
     command: ["-v"]
 
-  # Spark Connect server for the HTTP API (optional "api" profile). Same image and
+  # Spark Connect server for the HTTP API (part of the default stack). Same image and
   # spark-defaults (lake catalog, UTC, ANSI). Not published to the host.
   spark-connect:
     build: *spark-build
-    profiles: ["api", "test"]
     depends_on:
       iceberg-rest:
         condition: service_healthy
@@ -199,12 +198,11 @@ services:
       interval: 5s
       retries: 30
 
-  # HTTP query API (optional "api" profile), bound to localhost only.
+  # HTTP query API (default stack), bound to localhost only.
   api:
     build: &api-build
       context: .
       dockerfile: api/Dockerfile
-    profiles: ["api"]
     depends_on:
       spark-connect:
         condition: service_healthy
@@ -254,9 +252,9 @@ services:
         condition: service_healthy
     environment:
       <<: *s3-env
-    entrypoint: ["python", "/opt/app/scripts/query.py"]
+    entrypoint: ["python", "/opt/app/scripts/query_templates.py"]
 
-  # Step 0 compatibility smoke test. Run via scripts/smoke.sh.
+  # Stack compatibility smoke test. Run via scripts/smoke.sh.
   smoke:
     build: *spark-build
     profiles: ["smoke"]

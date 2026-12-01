@@ -24,9 +24,9 @@ from confluent_kafka import TIMESTAMP_CREATE_TIME, Consumer, Producer  # noqa: E
 from confluent_kafka.admin import AdminClient, ConfigResource, NewTopic  # noqa: E402
 
 from device import iso  # noqa: E402
+from kafka_publisher import METRICS, check_topics, producer_config, publish  # noqa: E402
 from main import generate  # noqa: E402
 from profiles import make_users  # noqa: E402
-from publisher import METRICS, check_topics, producer_config, publish  # noqa: E402
 
 SEED = 11
 DAY = date(2026, 10, 21)

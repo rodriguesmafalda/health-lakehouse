@@ -6,7 +6,7 @@ import re
 
 import pytest
 
-from guard import MAX_SQL_CHARS, GuardError, validate
+from sql_guard import MAX_SQL_CHARS, GuardError, validate
 
 ACCEPT = [
     "SELECT user_id, avg(bpm) FROM hr_readings WHERE event_time >= TIMESTAMP '2026-11-24' GROUP BY user_id",

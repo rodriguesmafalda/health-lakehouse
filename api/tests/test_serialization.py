@@ -5,7 +5,7 @@ from decimal import Decimal
 
 import pytest
 
-from engine import EngineError, sanitize, to_json_value
+from query_engine import EngineError, sanitize, to_json_value
 
 
 def test_scalars():
@@ -45,7 +45,7 @@ def test_sanitize_hides_connection_details():
 def test_reconnect_retry_respects_the_request_deadline():
     import time
 
-    from engine import Engine
+    from query_engine import Engine
 
     engine = Engine("sc://localhost:1", "lake.health")
     calls = []

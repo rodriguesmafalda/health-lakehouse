@@ -1,0 +1,36 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 760 365" width="760" height="365" font-family="-apple-system, 'Segoe UI', Helvetica, Arial, sans-serif" role="img">
+<rect width="760" height="365" fill="#fcfcfb"/>
+<text x="20" y="28" font-size="15" fill="#0b0b0b" font-weight="600" text-anchor="start">Only the raw UTC timestamp filter prunes partitions</text>
+<text x="20" y="48" font-size="11.5" fill="#52514e" font-weight="normal" text-anchor="start">Heart-rate files selected at planning for one user and one local day (2026-10-15). All variants return the same result.</text>
+<text x="20" y="64" font-size="11.5" fill="#52514e" font-weight="normal" text-anchor="start">Workload: `lake.storage` (50 users × 30 days) and the large-batch reference `lake.bench`. Files selected, not bytes read.</text>
+<rect x="20" y="90" width="12" height="12" rx="2" fill="#2a78d6"/>
+<text x="38" y="100" font-size="12" fill="#52514e" font-weight="normal" text-anchor="start">Raw UTC filter + local date</text>
+<rect x="249" y="90" width="12" height="12" rx="2" fill="#eb6834"/>
+<text x="267" y="100" font-size="12" fill="#52514e" font-weight="normal" text-anchor="start">Local date only</text>
+<line x1="170.0" y1="124" x2="170.0" y2="281" stroke="#e6e5e1" stroke-width="1"/>
+<text x="170.0" y="297" font-size="10.5" fill="#52514e" font-weight="normal" text-anchor="middle">0</text>
+<line x1="308.8888888888889" y1="124" x2="308.8888888888889" y2="281" stroke="#e6e5e1" stroke-width="1"/>
+<text x="308.8888888888889" y="297" font-size="10.5" fill="#52514e" font-weight="normal" text-anchor="middle">50</text>
+<line x1="447.77777777777777" y1="124" x2="447.77777777777777" y2="281" stroke="#e6e5e1" stroke-width="1"/>
+<text x="447.77777777777777" y="297" font-size="10.5" fill="#52514e" font-weight="normal" text-anchor="middle">100</text>
+<line x1="586.6666666666667" y1="124" x2="586.6666666666667" y2="281" stroke="#e6e5e1" stroke-width="1"/>
+<text x="586.6666666666667" y="297" font-size="10.5" fill="#52514e" font-weight="normal" text-anchor="middle">150</text>
+<text x="420.0" y="315" font-size="10.5" fill="#52514e" font-weight="normal" text-anchor="middle">data files selected</text>
+<text x="160" y="151.5" font-size="12" fill="#0b0b0b" font-weight="normal" text-anchor="end">Before compaction</text>
+<path d="M170,130.0 H208.66666666666666 Q211.66666666666666,130.0 211.66666666666666,133.0 V143.0 Q211.66666666666666,146.0 208.66666666666666,146.0 H170 Z" fill="#2a78d6"><title>Before compaction (635 files): 15 files with the raw UTC filter</title></path>
+<text x="217.66666666666666" y="142.0" font-size="11.5" fill="#0b0b0b" font-weight="normal" text-anchor="start">15</text>
+<path d="M170,149.0 H622.5555555555555 Q625.5555555555555,149.0 625.5555555555555,152.0 V162.0 Q625.5555555555555,165.0 622.5555555555555,165.0 H170 Z" fill="#eb6834"><title>Before compaction (635 files): 164 files with local date only</title></path>
+<text x="631.5555555555555" y="161.0" font-size="11.5" fill="#0b0b0b" font-weight="normal" text-anchor="start">164</text>
+<text x="160" y="206.5" font-size="12" fill="#0b0b0b" font-weight="normal" text-anchor="end">After compaction</text>
+<path d="M170,185.0 H175.33333333333334 Q178.33333333333334,185.0 178.33333333333334,188.0 V198.0 Q178.33333333333334,201.0 175.33333333333334,201.0 H170 Z" fill="#2a78d6"><title>After compaction (32 files): 3 files with the raw UTC filter</title></path>
+<text x="184.33333333333334" y="197.0" font-size="11.5" fill="#0b0b0b" font-weight="normal" text-anchor="start">3</text>
+<path d="M170,204.0 H253.1111111111111 Q256.1111111111111,204.0 256.1111111111111,207.0 V217.0 Q256.1111111111111,220.0 253.1111111111111,220.0 H170 Z" fill="#eb6834"><title>After compaction (32 files): 31 files with local date only</title></path>
+<text x="262.1111111111111" y="216.0" font-size="11.5" fill="#0b0b0b" font-weight="normal" text-anchor="start">31</text>
+<text x="160" y="261.5" font-size="12" fill="#0b0b0b" font-weight="normal" text-anchor="end">Large-batch reference</text>
+<path d="M170,240.0 H178.11111111111111 Q181.11111111111111,240.0 181.11111111111111,243.0 V253.0 Q181.11111111111111,256.0 178.11111111111111,256.0 H170 Z" fill="#2a78d6"><title>Large-batch reference (64 files): 4 files with the raw UTC filter</title></path>
+<text x="187.11111111111111" y="252.0" font-size="11.5" fill="#0b0b0b" font-weight="normal" text-anchor="start">4</text>
+<path d="M170,259.0 H275.3333333333333 Q278.3333333333333,259.0 278.3333333333333,262.0 V272.0 Q278.3333333333333,275.0 275.3333333333333,275.0 H170 Z" fill="#eb6834"><title>Large-batch reference (64 files): 39 files with local date only</title></path>
+<text x="284.3333333333333" y="271.0" font-size="11.5" fill="#0b0b0b" font-weight="normal" text-anchor="start">39</text>
+<text x="20" y="335" font-size="10.5" fill="#52514e" font-weight="normal" text-anchor="start">Source: the `pruning` entries of docs/deep-dives/results/storage/*.json.</text>
+<text x="20" y="351" font-size="10.5" fill="#52514e" font-weight="normal" text-anchor="start">In local-date-only queries, the files still skipped are skipped by user_id statistics, not by date.</text>
+</svg>
