@@ -104,8 +104,12 @@ handling are possible improvements and are not implemented.
 ## Reproduce
 
 ```bash
-# Data (once, into the gitignored data/ directory): PhysioNet heart_rate/steps/labels files
-# from https://physionet.org/files/sleep-accel/1.0.0/ (check SHA256SUMS.txt) and the UCI PAMAP2 zip.
+# Data (once, into the gitignored data/ directory, not committed). Expected layout:
+#   data/physionet-sleep-accel/{heart_rate,steps,labels}/   files from https://physionet.org/files/sleep-accel/1.0.0/
+#                                                           (verify with its SHA256SUMS.txt)
+#   data/pamap2/extracted/PAMAP2_Dataset/Protocol/*.dat     unzip PAMAP2_Dataset.zip from
+#                                                           https://archive.ics.uci.edu/dataset/231/pamap2+physical+activity+monitoring
+# The generator sample is 15 MB and the pre-update sample 35 MB; both stay uncommitted (*.jsonl is gitignored).
 # Updated generator (the original is the Step 2-6 commits' generator/ directory)
 docker run --rm -v "$PWD/generator":/app:ro -w /app python:3.13.18-slim \
   python main.py --profile small --seed 42 --end-date 2026-10-26 > analysis/synthetic-sample.jsonl

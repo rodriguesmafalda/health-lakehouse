@@ -568,9 +568,7 @@ valid query can still answer a different question than the one asked.
   `scripts/load_eval_data.sh`). Expected results are computed at run time from reference queries, and structured-output
   validity, guard acceptance, execution, correctness and behaviour are reported separately. The runner applies request
   and token limits to every call, reports quota errors separately and resumes interrupted runs.
-- **Status:** a free-tier Gemini run (`gemini-3.5-flash-lite`) passed a smoke test, and the Ollama path is configured
-  but was not exercised against a real model. **The full 21-case run has not been completed, so there is no measured
-  accuracy.** No paid calls were made. `--references-only` computes the expected results without a model; all 12
+- **Status:** one full 21-case run on a free tier with `gemini-3.5-flash-lite` (2026-12-01): structured output 21/21, executed 12/12, analytically correct 11/12, behaviour 21/21. The miss mapped "overall heart rate, last 7 days" to the per-user template `q5`. All answers used templates, so raw SQL was not exercised; one run, small set. The Ollama path is configured but was not exercised against a real model. No paid calls were made. Results: `api/eval/results`. `--references-only` computes the expected results without a model; all 12
   references execute, and the `latest-day` case legitimately returns no rows.
 
 ## 9. Configuration, performance and resource usage

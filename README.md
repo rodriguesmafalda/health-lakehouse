@@ -8,6 +8,21 @@ questions. Everything runs locally with Docker Compose. All data is synthetic an
 **Where I went deeper:** [ingestion reliability](docs/deep-dives/reliability.md) (crashes, replays, duplicates, invalid
 input) and [storage layout](docs/deep-dives/storage.md) (small files, compaction, partition pruning).
 
+## Scope and volume
+
+| Profile | Users | History window | Events | Status |
+|---|---|---|---|---|
+| `small` (default) | 10, across 7 time zones (with and without DST) | 7 days, then live | about 55k | Used by the stack and the tests |
+| `medium` | 50 | 30 days | about 1.05M | Generation and ingestion measured |
+| `large` | 100 | 60 days | not measured | Defined, not run |
+
+Sampling: heart rate every 3-7 min outside workouts and denser during workouts; steps in 1-10 min intervals; sleep as
+stage segments. Events are heart rate, steps and sleep stages.
+
+The volume is small on purpose. The goal is not throughput but the properties that make wearable data hard: irregular
+sampling, gaps when the device is off, late and duplicate uploads, and DST days. The `medium` and `large` profiles
+exist to check scaling behaviour (see [resource use](docs/technical-reference.md#performance-and-resource-usage)).
+
 ## Architecture
 
 ```mermaid
@@ -48,6 +63,7 @@ flowchart LR
 
 | Technology | Rationale | Trade-offs |
 |---|---|---|
+| Streaming, not batch | Wearables upload continuously and late, so the pipeline must cope with delayed, duplicate and out-of-order events. A checkpointed stream makes crash recovery and replay first-class, which the reliability deep dive tests | At this volume a nightly batch would be simpler and cheaper. Streaming is a deliberate choice to exercise replay and idempotency, not a throughput need |
 | Kafka (KRaft) | Durable, replayable stream; keying by user keeps all copies of an event in one partition | Single broker locally, no replication |
 | Spark Structured Streaming | One engine and SQL dialect for ingestion, `MERGE` and queries | Heavy for this data size |
 | PySpark (Python 3.13), not Scala | One language across generator, ingestion, API and tests; less build tooling for a five-day project. The jobs are Spark SQL executed by the JVM, with no Python UDFs | Adds a Python runtime to the Spark image and some driver overhead |
@@ -55,6 +71,11 @@ flowchart LR
 | SeaweedFS and the Iceberg REST fixture | Single-container S3 API and catalog | Not production components (no HA, no auth) |
 | FastAPI over Spark Connect | Reuses the same engine and semantics for the API | First request after a restart is slow |
 | Template-first NL | Templates already encode the analytical rules; raw SQL goes through a guard | Narrow coverage |
+
+**Why this many components.** A single DuckDB process reading Parquet is a plausible simpler alternative for the queries
+at this volume. I did not benchmark it, so I make no claim about which is faster. I chose the heavier stack because the
+interesting problems sit in the ingestion and table layer: idempotency under replays, small-file growth and partition
+pruning. A reader who only wants queries can ignore everything except `api` and `spark-connect`.
 
 Reasons and alternatives are in [DECISIONS.md](DECISIONS.md). I did not benchmark other query engines.
 
@@ -81,8 +102,13 @@ curl -s localhost:8000/query -H 'content-type: application/json' \
 
 The last command returns `{"columns":[{"name":"n","type":"bigint"}],"rows":[[35494]],...}` once the first batch is
 committed (the count grows while ingestion catches up). If it returns an error about a missing table, wait about 30
-seconds and retry. The API listens on `127.0.0.1:8000` (set `API_HOST_PORT` if the port is taken). I ran these
-commands against a running stack, not from an empty one.
+seconds and retry. The API listens on `127.0.0.1:8000` (set `API_HOST_PORT` if the port is taken).
+
+Boot test from an empty state (2026-12-01, arm64 Mac, Docker VM with 9 GB): after `docker compose down -v --rmi local`,
+`docker compose up -d` returned in 39 s and the first `/query` succeeded at 55 s (the table existed but held 0 rows;
+rows appeared as the first batches committed, 38,281 heart-rate rows a few minutes later). The Docker build cache was
+warm, so this does not measure a cold image build, which downloads jars and a Python PPA. Memory in steady state was
+about 2.6 GiB in total, of which ingestion used 1.4 GiB. A 6 GB Docker limit was not tested.
 
 **Warning:** `docker compose down -v` deletes this project's containers and all persisted data (Kafka, Iceberg tables,
 catalog and checkpoints). Use `docker compose down` to stop without losing data.
@@ -119,9 +145,19 @@ LLM_PROVIDER=openai_compatible LLM_MODEL=qwen2.5-coder:3b LLM_BASE_URL=http://ol
 curl -s -H 'content-type: application/json' localhost:8000/ask -d '{"question":"How many steps did user-0001 take yesterday?"}'
 ```
 
-Hosted providers (Anthropic, or any OpenAI-compatible API such as Gemini) are configured the same way; see the
-[technical reference](docs/technical-reference.md#8-natural-language-interface). The `/ask` output was not
-re-checked for this README.
+Fastest path with a free Google AI Studio key (checked on 2026-12-01 with `gemini-3.5-flash-lite`; the key stays in
+your shell and is never committed):
+
+```bash
+export LLM_API_KEY='<your-free-key>'
+LLM_PROVIDER=openai_compatible LLM_MODEL=gemini-3.5-flash-lite \
+  LLM_BASE_URL=https://generativelanguage.googleapis.com/v1beta/openai docker compose up -d --no-deps api
+curl -s -H 'content-type: application/json' localhost:8000/ask -d '{"question":"How many steps did user-0001 take yesterday?"}'
+```
+
+That question returned `status: answered` with template `q2` for the right user and date, plus the SQL and rows.
+Anthropic and other OpenAI-compatible APIs are configured the same way; see the
+[technical reference](docs/technical-reference.md#8-natural-language-interface).
 
 ## Experimental findings
 
@@ -191,9 +227,15 @@ The update was informed by, not fitted to, PhysioNet sleep-accel and PAMAP2 ([re
 | Query templates (CLI) | 4.5-6.4 s each, including planning | 10 users, 7 days |
 | API | q1: 3.5 s first request, 0.36-0.62 s warm | same data |
 
-**Natural-language evaluation: implemented, not fully measured.** Deterministic tests cover the layer and one free-tier
-Gemini run (`gemini-3.5-flash-lite`) passed a smoke test. The full 21-case evaluation has not been completed, so there is
-no pass rate. No paid calls were made.
+**Natural-language evaluation (one run).** 21 fixed cases (12 answerable, 9 clarify, unsupported, medical or malicious)
+on a free tier with `gemini-3.5-flash-lite`, 2026-12-01: structured output valid 21/21, executed 12/12, **analytically
+correct 11/12**, expected behaviour (answer, clarify or refuse) 21/21. Median latency 1.6 s per question, no repairs,
+no quota errors, no paid calls.
+- The one failure: "overall heart rate in the last 7 days" was mapped to the per-user template `q5` and returned 10 rows
+  where one value was expected.
+- Limits: a single run, a small case set, and all 12 answers used templates, so the raw-SQL path and the SQL guard
+  were not exercised by the model. Results are in [api/eval/results](api/eval/results). Reproduce with
+  `scripts/load_eval_data.sh`, then `api/eval/run_eval.py` as described in its header.
 
 ## Testing and validation
 
@@ -219,7 +261,8 @@ push to `main`, plus the reliability experiment with its pass criteria. Final ve
 | Bad messages | Rejected and conflicting messages are logged, not stored. They can be replayed from Kafka within 7 days, without tooling |
 | Analytics | Minute-bucketed heart-rate averages still over-weight dense sampling |
 | Storage upkeep | Compaction, snapshot expiry and orphan-file removal are not scheduled |
-| Security | The SQL guard narrows queries but is not a boundary; no API authentication; localhost only |
+| Security | The SQL guard narrows queries but is not a boundary; no API authentication; localhost only. `sequence` and `explode` are allowlisted (the templates and some questions need them), so a query can generate large row sets, bounded only by the timeout |
+| Validation | Ingestion recomputes the generator's uuid5 event id (namespace hardcoded in both places). That ties trust to this producer and is a simulation convenience; real devices would need another identity scheme |
 | Build | The Spark image installs Python 3.13 from a third-party PPA |
 | Data | Synthetic, plausible but not clinically valid or representative of any population |
 
@@ -232,6 +275,20 @@ as proposals and validated through technical review, automated tests and experim
 |---|---|
 | Claude Code | Implemented the system: code, tests, experiments and documentation, in small steps |
 | ChatGPT | Additional technical reviewer: challenged proposals and pointed out gaps |
+
+**Delegated:** I used Claude Code to implement the components, develop automated tests, execute experiments, collect
+measurements and prepare initial documentation. I also used ChatGPT as an additional reviewer to challenge technical
+decisions and identify potential issues.
+
+**Decisions I owned:** I defined and approved the project scope, architectural direction, technical deep dives and final
+trade-offs. I prioritized simplicity, reproducibility, code readability and maintainability, and decided which
+improvements were worth implementing within the challenge's time constraints.
+
+**A correction I made:** The initial synthetic data assessment relied primarily on published dataset descriptions and
+literature. I challenged this approach because referencing real datasets is not equivalent to validating synthetic data
+against actual observations. I requested an empirical comparison using publicly available datasets, reviewed the
+discrepancies and approved targeted changes to the generator. The comparison was then repeated to assess the impact of
+those changes.
 
 Representative corrections (eight in [DECISIONS.md](DECISIONS.md#ai-usage-and-corrections)):
 
@@ -261,10 +318,20 @@ Representative corrections (eight in [DECISIONS.md](DECISIONS.md#ai-usage-and-co
 
 ## With two more weeks
 
-I would focus on moving the system closer to a production-ready data platform:
+I would focus on moving the system towards a production-ready data platform, starting from the gaps my own experiments
+found:
 
-- **Reliability and data quality:** extend failure-recovery testing and introduce a quarantine mechanism for inspecting and reprocessing rejected events.
-- **Observability:** introduce metrics, dashboards and alerting for ingestion lag, processing failures, data quality and storage growth.
-- **Scalability and storage:** evaluate larger workloads, explore alternative partitioning strategies and automate Iceberg table maintenance.
-- **Cloud integration:** evaluate a cloud-native deployment, leveraging managed services while considering scalability, security, operational costs and compatibility with the existing architecture.
-- **Analytics and AI:** improve heart-rate estimation under irregular sampling, evaluate dbt for analytical transformations and data quality, expand natural-language evaluation and compare different LLMs.
+- **Reliability and data quality:** add a quarantine (dead-letter) topic for rejected and conflicting messages, which are
+  only counted and logged today, with a small replay tool. Extend the failure tests from crashes and replays to broker
+  and catalog outages and random kill loops.
+- **Observability:** metrics, dashboards and alerting for ingestion lag, rejection and conflict rates, data quality and
+  storage growth, building on the per-batch metrics the ingestion already records.
+- **Scalability and storage:** measure sort-based compaction (bin-pack compaction sped up all-user queries but lost
+  per-user file skipping), schedule it with snapshot expiry and orphan-file cleanup, and test larger profiles and
+  alternative partitioning.
+- **Cloud integration:** evaluate a cloud-native deployment with a managed catalog, object store and replicated Kafka,
+  weighing scalability, security, cost and compatibility with this design.
+- **Analytics and AI:** implement a time-weighted heart-rate estimator with a cap on gap length, because minute bucketing
+  still over-weights dense sampling. Evaluate dbt for model dependencies, tests and lineage. Widen the natural-language
+  evaluation: the one 21-case run never reached the raw-SQL path, so I would add raw-SQL cases, compare models and
+  repeat runs to see variance.
