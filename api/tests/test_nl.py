@@ -294,3 +294,49 @@ def test_system_prompt_size_is_bounded():
 def test_plan_schema_lists_exactly_the_templates():
     template_names = nl.PLAN_JSON_SCHEMA["properties"]["template_name"]["anyOf"][0]["enum"]
     assert template_names == ["q1", "q2", "q2b", "q3", "q4", "q5", "q6"]
+
+
+class FakeHttpResponse:
+    def __init__(self, status_code: int, body: dict):
+        self.status_code, self._body = status_code, body
+
+    def json(self) -> dict:
+        return self._body
+
+
+def test_openai_compatible_client_uses_configured_output_limit_and_keeps_key_in_header(monkeypatch):
+    import llm
+
+    monkeypatch.setenv("LLM_PROVIDER", "openai_compatible")
+    monkeypatch.setenv("LLM_MODEL", "some-model")
+    monkeypatch.setenv("LLM_BASE_URL", "https://example.invalid/v1")
+    monkeypatch.setenv("LLM_API_KEY", "test-key-not-real")
+    monkeypatch.setenv("LLM_MAX_TOKENS", "8192")
+    sent = {}
+
+    def fake_post(url, json, headers, timeout):
+        sent.update(url=url, body=json, headers=headers)
+        return FakeHttpResponse(200, {"choices": [{"message": {"content": "{}"}}]})
+
+    monkeypatch.setattr(llm.httpx, "post", fake_post)
+    client = llm.create_llm_client()
+    assert client.generate_json("system", "question", {"type": "object"}, timeout_s=5) == "{}"
+    assert sent["body"]["max_tokens"] == 8192
+    assert client.usage_records == [{"served_by": "some-model", "input_tokens": 0, "output_tokens": 0,
+                                     "cache_creation_input_tokens": 0, "cache_read_input_tokens": 0}]
+    assert sent["headers"] == {"Authorization": "Bearer test-key-not-real"}
+    assert "test-key-not-real" not in sent["url"] and "test-key-not-real" not in str(sent["body"])
+
+
+def test_openai_compatible_errors_never_include_the_key_or_response_body(monkeypatch):
+    import llm
+
+    def fake_post(url, json, headers, timeout):
+        return FakeHttpResponse(429, {"error": {"message": "quota exceeded for key test-key-not-real"}})
+
+    monkeypatch.setattr(llm.httpx, "post", fake_post)
+    client = llm.OpenAICompatibleClient(base_url="https://example.invalid/v1", model="m", api_key="test-key-not-real")
+    with pytest.raises(llm.LlmError) as raised:
+        client.generate_json("system", "question", {"type": "object"}, timeout_s=5)
+    assert raised.value.code == "llm_rate_limited" and "429" in raised.value.message
+    assert "test-key-not-real" not in raised.value.message and "quota exceeded for key" not in raised.value.message

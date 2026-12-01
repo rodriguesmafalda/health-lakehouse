@@ -5,13 +5,15 @@ Selected with environment variables (see `create_llm_client`):
   LLM_MODEL    = model identifier, e.g. claude-opus-5-5 or qwen2.5-coder:3b
   LLM_BASE_URL = endpoint for openai_compatible, e.g. http://ollama:11434/v1
   LLM_API_KEY  = optional key for openai_compatible (the Anthropic SDK reads ANTHROPIC_API_KEY)
+  LLM_MAX_TOKENS = optional output limit for openai_compatible (default 1024). Models that
+                   always think (e.g. Gemini 3.x) need more, since reasoning counts toward it.
 
 Neither client logs prompts, responses or credentials. Errors carry a stable code and a
 message that never includes the provider's response body.
 """
 
 import os
-from dataclasses import dataclass
+from dataclasses import dataclass, field
 from typing import Protocol
 
 import httpx
@@ -43,7 +45,10 @@ class OpenAICompatibleClient:
     base_url: str
     model: str
     api_key: str | None = None
+    max_tokens: int = OPENAI_COMPATIBLE_MAX_TOKENS
     provider: str = "openai_compatible"
+    # Token usage of every completed call (counts only, never content), for reporting.
+    usage_records: list[dict] = field(default_factory=list)
 
     def generate_json(self, system_prompt: str, user_message: str, json_schema: dict, timeout_s: float) -> str:
         request_body = {
@@ -52,7 +57,7 @@ class OpenAICompatibleClient:
                          {"role": "user", "content": user_message}],
             "response_format": {"type": "json_schema",
                                 "json_schema": {"name": "query_plan", "strict": True, "schema": json_schema}},
-            "max_tokens": OPENAI_COMPATIBLE_MAX_TOKENS,
+            "max_tokens": self.max_tokens,
             "temperature": 0,
         }
         headers = {"Authorization": f"Bearer {self.api_key}"} if self.api_key else {}
@@ -63,11 +68,22 @@ class OpenAICompatibleClient:
             raise LlmError("llm_timeout", "the model did not respond in time", 504) from None
         except httpx.HTTPError:
             raise LlmError("llm_unavailable", "the model endpoint is not reachable", 503) from None
+        if response.status_code == 429:
+            raise LlmError("llm_rate_limited", "the model endpoint is rate limiting requests (HTTP 429, quota)", 503)
         if response.status_code >= 400:
             raise LlmError("llm_unavailable", f"the model endpoint returned HTTP {response.status_code}", 503)
         try:
-            return response.json()["choices"][0]["message"]["content"]
-        except (ValueError, KeyError, IndexError, TypeError):
+            response_body = response.json()
+            usage = response_body.get("usage") or {}
+            self.usage_records.append({
+                "served_by": response_body.get("model") or self.model,
+                "input_tokens": usage.get("prompt_tokens", 0),
+                "output_tokens": usage.get("completion_tokens", 0),
+                "cache_creation_input_tokens": 0,
+                "cache_read_input_tokens": 0,
+            })
+            return response_body["choices"][0]["message"]["content"]
+        except (ValueError, KeyError, IndexError, TypeError, AttributeError):
             raise LlmError("invalid_model_output", "the model response had no message content", 422) from None
 
 
@@ -82,6 +98,8 @@ class AnthropicClient:
         self.model = model
         # No SDK retries: the API enforces one overall deadline per question.
         self._client = Anthropic(max_retries=0)
+        # Token usage of every completed call (counts only, never content), for cost reporting.
+        self.usage_records: list[dict] = []
 
     def generate_json(self, system_prompt: str, user_message: str, json_schema: dict, timeout_s: float) -> str:
         import anthropic
@@ -106,10 +124,18 @@ class AnthropicClient:
         except anthropic.AuthenticationError:
             raise LlmError("llm_unavailable", "the model API rejected the credentials", 503) from None
         except anthropic.RateLimitError:
-            raise LlmError("llm_unavailable", "the model API is rate limiting requests", 503) from None
+            raise LlmError("llm_rate_limited", "the model API is rate limiting requests (quota)", 503) from None
         except anthropic.APIStatusError as exc:
             raise LlmError("llm_unavailable", f"the model API returned HTTP {exc.status_code}", 503) from None
 
+        usage = message.usage
+        self.usage_records.append({
+            "served_by": message.model,
+            "input_tokens": usage.input_tokens,
+            "output_tokens": usage.output_tokens,
+            "cache_creation_input_tokens": usage.cache_creation_input_tokens or 0,
+            "cache_read_input_tokens": usage.cache_read_input_tokens or 0,
+        })
         if message.stop_reason == "refusal":
             raise LlmError("llm_refused", "the model declined this request", 422)
         if message.stop_reason == "max_tokens":
@@ -134,5 +160,7 @@ def create_llm_client() -> LlmClient | None:
         base_url = os.environ.get("LLM_BASE_URL")
         if not base_url:
             raise ValueError("LLM_BASE_URL must be set for the openai_compatible provider")
-        return OpenAICompatibleClient(base_url=base_url, model=model, api_key=os.environ.get("LLM_API_KEY"))
+        max_tokens = int(os.environ.get("LLM_MAX_TOKENS", OPENAI_COMPATIBLE_MAX_TOKENS))
+        return OpenAICompatibleClient(base_url=base_url, model=model, api_key=os.environ.get("LLM_API_KEY"),
+                                      max_tokens=max_tokens)
     raise ValueError(f"unknown LLM_PROVIDER {provider!r}")

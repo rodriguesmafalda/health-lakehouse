@@ -4,3 +4,9 @@
 **/.pytest_cache
 *.jsonl
 generator
+
+# Local credentials and reference data never enter images.
+gemini_creds
+*_creds
+.env
+data
