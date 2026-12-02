@@ -214,8 +214,8 @@ def test_cancelling_one_request_does_not_affect_another(namespace):
             try:
                 engine.execute(SLOW_SQL, None, 10, other_tag)
                 outcome["result"] = "finished"
-            except EngineError as exc:
-                outcome["result"] = exc.code
+            except EngineError as error:
+                outcome["result"] = error.code
 
         thread = threading.Thread(target=run_other)
         thread.start()

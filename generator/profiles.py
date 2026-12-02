@@ -49,25 +49,25 @@ class UserProfile:
 
 def make_user(seed: int, index: int) -> UserProfile:
     """Draw one user's stable traits from a stream that depends only on (seed, index)."""
-    rng = random.Random(f"{seed}|user|{index}")
+    random_generator = random.Random(f"{seed}|user|{index}")
     return UserProfile(
         user_id=f"user-{index:04d}",
-        timezone=rng.choice(TIMEZONES),
-        age=rng.randint(22, 70),
-        resting_hr=round(min(95, max(45, rng.gauss(64, 9)))),
-        activity_level=rng.choice(["low", "medium", "medium", "high"]),
-        workout_days_per_week=rng.randint(0, 5),
-        workout_type=rng.choice(["run", "cycle", "strength"]),
-        workout_effort=round(min(1.15, max(0.85, rng.gauss(1.0, 0.07))), 2),
-        workout_hour=rng.choice([7.0, 12.5, 18.5]),
-        bedtime_hour=round(rng.uniform(22.0, 24.5), 2),
-        sleep_need_h=round(rng.uniform(6.5, 8.5), 2),
-        sleep_disruption=round(rng.random(), 2),
-        charge_hour=round(rng.uniform(7.0, 21.0), 2),
-        night_wear_prob=round(rng.uniform(0.7, 1.0), 2),
-        outages_per_day=round(rng.uniform(0.0, 1.5), 2),
-        background_hr_interval_s=rng.randint(180, 420),
-        step_bins=rng.choice(["fixed_10min", "variable"]),
+        timezone=random_generator.choice(TIMEZONES),
+        age=random_generator.randint(22, 70),
+        resting_hr=round(min(95, max(45, random_generator.gauss(64, 9)))),
+        activity_level=random_generator.choice(["low", "medium", "medium", "high"]),
+        workout_days_per_week=random_generator.randint(0, 5),
+        workout_type=random_generator.choice(["run", "cycle", "strength"]),
+        workout_effort=round(min(1.15, max(0.85, random_generator.gauss(1.0, 0.07))), 2),
+        workout_hour=random_generator.choice([7.0, 12.5, 18.5]),
+        bedtime_hour=round(random_generator.uniform(22.0, 24.5), 2),
+        sleep_need_h=round(random_generator.uniform(6.5, 8.5), 2),
+        sleep_disruption=round(random_generator.random(), 2),
+        charge_hour=round(random_generator.uniform(7.0, 21.0), 2),
+        night_wear_prob=round(random_generator.uniform(0.7, 1.0), 2),
+        outages_per_day=round(random_generator.uniform(0.0, 1.5), 2),
+        background_hr_interval_s=random_generator.randint(180, 420),
+        step_bins=random_generator.choice(["fixed_10min", "variable"]),
     )
 
 
@@ -76,7 +76,7 @@ def make_users(seed: int, user_count: int) -> list[UserProfile]:
     return [make_user(seed, index) for index in range(1, user_count + 1)]
 
 
-def rng_for(seed: int, user_id: str, day: date, concern: str) -> random.Random:
+def random_generator_for(seed: int, user_id: str, day: date, concern: str) -> random.Random:
     """One independent stream per (seed, user, local day, concern).
 
     String seeds are hashed deterministically (not affected by PYTHONHASHSEED), so output is

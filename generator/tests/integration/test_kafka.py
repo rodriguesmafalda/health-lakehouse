@@ -76,22 +76,22 @@ def consume(prefix: str, expected: int, timeout: float = TIMEOUT) -> list:
     messages, deadline = [], time.monotonic() + timeout
     try:
         while time.monotonic() < deadline and len(messages) < expected:
-            msg = consumer.poll(1.0)
-            if msg is not None:
-                assert not msg.error(), msg.error()
-                messages.append(msg)
+            kafka_message = consumer.poll(1.0)
+            if kafka_message is not None:
+                assert not kafka_message.error(), kafka_message.error()
+                messages.append(kafka_message)
         drain_until = time.monotonic() + 2
         while time.monotonic() < drain_until:
-            msg = consumer.poll(0.5)
-            if msg is not None and not msg.error():
-                messages.append(msg)
+            kafka_message = consumer.poll(0.5)
+            if kafka_message is not None and not kafka_message.error():
+                messages.append(kafka_message)
     finally:
         consumer.close()
     return messages
 
 
-def header(msg, name: str) -> str:
-    return dict(msg.headers())[name].decode()
+def header(kafka_message, name: str) -> str:
+    return dict(kafka_message.headers())[name].decode()
 
 
 @pytest.fixture(scope="module")
@@ -131,12 +131,12 @@ def test_message_contract_round_trip(published):
     assert len(messages) == len(records), "every record, duplicates included, is in Kafka once"
     expected = Counter((metric, event["user_id"], compact(event), iso(delivered_us))
                        for delivered_us, metric, event in records)
-    got = Counter((msg.topic().split(".", 1)[1], msg.key().decode(), msg.value().decode(),
-                   header(msg, "simulated_delivery_at")) for msg in messages)
-    assert got == expected
-    for msg in messages:
-        assert header(msg, "schema_version") == "1"
-        timestamp_type, timestamp_ms = msg.timestamp()
+    actual = Counter((kafka_message.topic().split(".", 1)[1], kafka_message.key().decode(), kafka_message.value().decode(),
+                   header(kafka_message, "simulated_delivery_at")) for kafka_message in messages)
+    assert actual == expected
+    for kafka_message in messages:
+        assert header(kafka_message, "schema_version") == "1"
+        timestamp_type, timestamp_ms = kafka_message.timestamp()
         assert timestamp_type == TIMESTAMP_CREATE_TIME
         assert before - 1 <= timestamp_ms / 1000 <= after + 1, "published_at is real producer time, not simulated"
 
@@ -145,10 +145,10 @@ def test_order_is_per_topic_partition_per_user(published):
     _, _, messages, _, _ = published
     partitions_per_key = defaultdict(set)
     sequences = defaultdict(list)
-    for msg in sorted(messages, key=lambda message: (message.topic(), message.partition(), message.offset())):
-        key = msg.key().decode()
-        partitions_per_key[(msg.topic(), key)].add(msg.partition())
-        sequences[(msg.topic(), msg.partition(), key)].append(header(msg, "simulated_delivery_at"))
+    for kafka_message in sorted(messages, key=lambda message: (message.topic(), message.partition(), message.offset())):
+        key = kafka_message.key().decode()
+        partitions_per_key[(kafka_message.topic(), key)].add(kafka_message.partition())
+        sequences[(kafka_message.topic(), kafka_message.partition(), key)].append(header(kafka_message, "simulated_delivery_at"))
     assert all(len(partitions) == 1 for partitions in partitions_per_key.values()), \
         "a user maps to one partition per topic"
     for delivery_times in sequences.values():
@@ -165,13 +165,13 @@ def test_republishing_preserves_identity_and_payload(admin, prefix):
     messages = consume(prefix, 2 * len(records))
     assert len(messages) == 2 * len(records)
     by_id = defaultdict(list)
-    for msg in messages:
-        by_id[json.loads(msg.value())["event_id"]].append(msg)
+    for kafka_message in messages:
+        by_id[json.loads(kafka_message.value())["event_id"]].append(kafka_message)
     for copies in by_id.values():
         assert len({copy.value() for copy in copies}) == 1, "identical immutable payload"
         # An app-level duplicate upload may carry a different delivery time.
         assert len({header(copy, "simulated_delivery_at") for copy in copies}) <= 2
-    timestamps = sorted({msg.timestamp()[1] for msg in messages})
+    timestamps = sorted({kafka_message.timestamp()[1] for kafka_message in messages})
     assert timestamps[-1] > timestamps[0], "published_at differs between the two runs"
 
 
@@ -214,16 +214,16 @@ def test_unreachable_broker_fails_preflight_with_nonzero_exit():
 
 def test_live_mode_paces_and_sigterm_flushes_promptly(admin, prefix):
     create_topics(admin, prefix)
-    proc = subprocess.Popen(
+    generator_process = subprocess.Popen(
         [sys.executable, "main.py", "--sink", "kafka", "--mode", "live", "--users", "2", "--days", "2",
          "--bootstrap", BOOTSTRAP, "--topic-prefix", prefix],
         stderr=subprocess.PIPE, text=True)
     time.sleep(15)  # catch up on history, then wait in live pacing
     sent = time.monotonic()
-    proc.send_signal(signal.SIGTERM)
-    _, stderr = proc.communicate(timeout=TIMEOUT)
+    generator_process.send_signal(signal.SIGTERM)
+    _, stderr = generator_process.communicate(timeout=TIMEOUT)
     assert time.monotonic() - sent < 10, "SIGTERM interrupts pacing and shuts down promptly"
-    assert proc.returncode == 0, stderr[-2000:]
+    assert generator_process.returncode == 0, stderr[-2000:]
     summary_line = next(line for line in stderr.splitlines() if " summary " in line)
     fields = dict(item.split("=", 1) for item in summary_line.split(" summary ", 1)[1].split()
                   if "=" in item and not item.startswith("acked_by_topic"))
@@ -232,7 +232,7 @@ def test_live_mode_paces_and_sigterm_flushes_promptly(admin, prefix):
     assert fields["interrupted"] == "True"
     messages = consume(prefix, acked)
     assert len(messages) == acked, "everything reported as acknowledged is in Kafka"
-    for msg in messages:  # never published before the simulated device uploaded it
-        simulated = header(msg, "simulated_delivery_at")
-        published_ms = msg.timestamp()[1]
+    for kafka_message in messages:  # never published before the simulated device uploaded it
+        simulated = header(kafka_message, "simulated_delivery_at")
+        published_ms = kafka_message.timestamp()[1]
         assert iso(published_ms * 1000 + 999) >= simulated

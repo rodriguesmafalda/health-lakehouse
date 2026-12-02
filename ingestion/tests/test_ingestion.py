@@ -191,20 +191,21 @@ def start_process(env: dict):
 
 def env_for(lake, **extra):
     return {"KAFKA_BOOTSTRAP": BOOTSTRAP, "INGEST_TOPIC_PREFIX": lake.prefix, "INGEST_NAMESPACE": lake.namespace,
-            "INGEST_CHECKPOINT_ROOT": f"{lake.checkpoints}/proc", "INGEST_TRIGGER": "availableNow", **extra}
+            "INGEST_CHECKPOINT_ROOT": f"{lake.checkpoints}/process", "INGEST_TRIGGER": "availableNow", **extra}
 
 
 def test_catalog_unavailable_exits_nonzero(lake):
-    proc = start_process(env_for(lake, PYSPARK_SUBMIT_ARGS="--conf spark.sql.catalog.lake.uri=http://iceberg-rest:1 pyspark-shell"))
-    output, _ = proc.communicate(timeout=SUBPROCESS_TIMEOUT)
-    assert proc.returncode != 0, output[-2000:]
+    unreachable_catalog = "--conf spark.sql.catalog.lake.uri=http://iceberg-rest:1 pyspark-shell"
+    ingestion_process = start_process(env_for(lake, PYSPARK_SUBMIT_ARGS=unreachable_catalog))
+    output, _ = ingestion_process.communicate(timeout=SUBPROCESS_TIMEOUT)
+    assert ingestion_process.returncode != 0, output[-2000:]
 
 
 def test_kafka_unavailable_exits_nonzero(spark, lake):
     produce(spark, lake.prefix + "heart_rate", [message(event("heart_rate"))])
-    proc = start_process(env_for(lake, KAFKA_BOOTSTRAP="localhost:1", INGEST_KAFKA_TIMEOUT_MS="5000"))
-    output, _ = proc.communicate(timeout=SUBPROCESS_TIMEOUT)
-    assert proc.returncode == 1, output[-2000:]
+    ingestion_process = start_process(env_for(lake, KAFKA_BOOTSTRAP="localhost:1", INGEST_KAFKA_TIMEOUT_MS="5000"))
+    output, _ = ingestion_process.communicate(timeout=SUBPROCESS_TIMEOUT)
+    assert ingestion_process.returncode == 1, output[-2000:]
     # Every query points at the unreachable broker; whichever times out first is reported.
     assert re.search(r"query ingest_\w+ failed", output) and "TimeoutException" in output, output[-2000:]
 
@@ -212,11 +213,11 @@ def test_kafka_unavailable_exits_nonzero(spark, lake):
 def test_sigterm_stops_all_queries_within_grace_period(spark, lake):
     for metric in ingest.METRICS:
         produce(spark, lake.prefix + metric, [message(event(metric))])
-    proc = start_process(env_for(lake, INGEST_TRIGGER="2 seconds"))
+    ingestion_process = start_process(env_for(lake, INGEST_TRIGGER="2 seconds"))
     lines, seen_batch = [], threading.Event()
 
     def read_output():
-        for line in proc.stdout:
+        for line in ingestion_process.stdout:
             lines.append(line)
             if " batch metric=" in line:
                 seen_batch.set()
@@ -225,12 +226,12 @@ def test_sigterm_stops_all_queries_within_grace_period(spark, lake):
     assert seen_batch.wait(SUBPROCESS_TIMEOUT), "".join(lines[-50:])
     time.sleep(3)  # let further triggers run so a batch may be in flight
     sent = time.monotonic()
-    proc.send_signal(signal.SIGTERM)
-    proc.wait(timeout=SUBPROCESS_TIMEOUT)
+    ingestion_process.send_signal(signal.SIGTERM)
+    ingestion_process.wait(timeout=SUBPROCESS_TIMEOUT)
     elapsed = time.monotonic() - sent
     reader.join(timeout=10)
     stopped = next(line for line in lines if "stopped queries in" in line)
     print("\nshutdown:", round(elapsed, 1), "s |", stopped.strip())
-    assert proc.returncode == 0, "".join(lines[-50:])
+    assert ingestion_process.returncode == 0, "".join(lines[-50:])
     assert elapsed < 75, "fits the Compose stop_grace_period"
     assert spark.table(f"{lake.namespace}.heart_rate").count() == 1

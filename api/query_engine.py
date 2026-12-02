@@ -113,8 +113,8 @@ class Engine:
             return []
         try:
             return list(spark.interruptTag(tag))
-        except Exception as exc:  # noqa: BLE001
-            log.warning("interrupt failed tag=%s error=%s", tag, sanitize(str(exc)))
+        except Exception as error:  # noqa: BLE001
+            log.warning("interrupt failed tag=%s error=%s", tag, sanitize(str(error)))
             return []
 
     def version(self) -> str:
@@ -130,8 +130,8 @@ class Engine:
         """
         try:
             return self._execute(sql, args, max_rows, tag)
-        except EngineError as exc:
-            if exc.code != "engine_unavailable":
+        except EngineError as error:
+            if error.code != "engine_unavailable":
                 raise
             if deadline is not None and time.monotonic() >= deadline:
                 raise
@@ -146,28 +146,28 @@ class Engine:
         spark = self.session()
         spark.addTag(tag)  # thread-local: applies to operations started by this thread only
         try:
-            df = spark.sql(sql, args=args or None)
+            dataframe = spark.sql(sql, args=args or None)
             non_scalar_types = (T.ArrayType, T.MapType, T.StructType, T.BinaryType)
-            unsupported = [field.name for field in df.schema.fields if isinstance(field.dataType, non_scalar_types)]
+            unsupported = [field.name for field in dataframe.schema.fields if isinstance(field.dataType, non_scalar_types)]
             if unsupported:
                 raise EngineError("unsupported_result_type",
                                   f"columns {unsupported} have array/map/struct/binary types: select scalar columns", 400)
-            rows = df.limit(max_rows + 1).collect()
-            columns = [{"name": field.name, "type": field.dataType.simpleString()} for field in df.schema.fields]
+            rows = dataframe.limit(max_rows + 1).collect()
+            columns = [{"name": field.name, "type": field.dataType.simpleString()} for field in dataframe.schema.fields]
         except EngineError:
             raise
-        except Exception as exc:  # noqa: BLE001 - translated into a structured error
-            raise self._translate(exc) from None
+        except Exception as error:  # noqa: BLE001 - translated into a structured error
+            raise self._translate(error) from None
         finally:
             spark.removeTag(tag)
         truncated = len(rows) > max_rows
         json_rows = [[to_json_value(value) for value in row] for row in rows[:max_rows]]
         return Result(columns, json_rows, truncated)
 
-    def _translate(self, exc: Exception) -> EngineError:
+    def _translate(self, error: Exception) -> EngineError:
         """Map a Spark Connect exception to a structured error (by message markers)."""
-        text = str(exc)
-        name = type(exc).__name__
+        text = str(error)
+        name = type(error).__name__
         if any(marker in text for marker in _CANCELLED_MARKERS):
             return EngineError("cancelled", "query was cancelled", 499)
         if any(marker in text for marker in _UNAVAILABLE_MARKERS):

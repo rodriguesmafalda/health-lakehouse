@@ -59,8 +59,8 @@ def validate(sql: str, catalog: str = "lake", namespace: str = "health") -> exp.
     try:
         statements = [parsed for parsed in sqlglot.parse(sql, read="spark")
                       if parsed is not None and not isinstance(parsed, exp.Semicolon)]
-    except (ParseError, TokenError) as exc:
-        raise GuardError("invalid_sql", f"could not parse SQL: {str(exc).splitlines()[0][:200]}", 400) from None
+    except (ParseError, TokenError) as error:
+        raise GuardError("invalid_sql", f"could not parse SQL: {str(error).splitlines()[0][:200]}", 400) from None
     if not statements:
         raise GuardError("invalid_sql", "no SQL statement found", 400)
     if len(statements) > 1:
@@ -78,8 +78,8 @@ def _check_relations(statement: exp.Expression, catalog: str, namespace: str) ->
     """Every relation must be a CTE in scope or an allowlisted relation of the configured namespace."""
     try:
         scopes = list(traverse_scope(statement))
-    except OptimizeError as exc:
-        raise GuardError("invalid_sql", f"could not resolve query scopes: {exc}", 400) from None
+    except OptimizeError as error:
+        raise GuardError("invalid_sql", f"could not resolve query scopes: {error}", 400) from None
     cte_references = set()
     for scope in scopes:
         for table in scope.tables:

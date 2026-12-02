@@ -125,8 +125,8 @@ class AnthropicClient:
             raise LlmError("llm_unavailable", "the model API rejected the credentials", 503) from None
         except anthropic.RateLimitError:
             raise LlmError("llm_rate_limited", "the model API is rate limiting requests (quota)", 503) from None
-        except anthropic.APIStatusError as exc:
-            raise LlmError("llm_unavailable", f"the model API returned HTTP {exc.status_code}", 503) from None
+        except anthropic.APIStatusError as error:
+            raise LlmError("llm_unavailable", f"the model API returned HTTP {error.status_code}", 503) from None
 
         usage = message.usage
         self.usage_records.append({

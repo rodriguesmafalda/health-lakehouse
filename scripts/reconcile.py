@@ -59,13 +59,13 @@ def main() -> None:
 
     all_match = True
     for metric in ingest.METRICS:
-        raw = (spark.read.format("kafka")
+        kafka_records = (spark.read.format("kafka")
                .option("kafka.bootstrap.servers", args.bootstrap)
                .option("subscribe", f"{args.topic_prefix}{metric}")
                .option("startingOffsets", "earliest")
                .option("includeHeaders", "true")
                .load())
-        validated = ingest.parse_and_validate(raw, metric)
+        validated = ingest.parse_and_validate(kafka_records, metric)
         kafka = validated.selectExpr(
             "count(*) AS rows",
             "count_if(_reason IS NOT NULL) AS rejected",
@@ -80,13 +80,13 @@ def main() -> None:
         line = (f"{metric}: kafka_rows={kafka.rows} rejected={kafka.rejected} "
                 f"distinct_valid_ids={kafka.distinct_valid} | table_rows={stored.rows} "
                 f"distinct_ids={stored.distinct_ids} | missing_from_table={missing} not_in_kafka={extra}")
-        ok = missing == 0 and extra == 0 and stored.rows == stored.distinct_ids
+        reconciled = missing == 0 and extra == 0 and stored.rows == stored.distinct_ids
         if expected is not None:
             table_ids = {row.event_id for row in table.select("event_id").collect()}
             matches_generator = table_ids == expected[metric]
             line += f" | generator_ids={len(expected[metric])} equal_to_table={matches_generator}"
-            ok = ok and matches_generator
-        all_match = all_match and ok
+            reconciled = reconciled and matches_generator
+        all_match = all_match and reconciled
         print(line)
     print("RECONCILED" if all_match else "MISMATCH")
 

@@ -186,8 +186,8 @@ def parse_plan(raw_output: str) -> QueryPlan:
         raise PlanError("invalid_model_output", "model output is too long", "the output was too long")
     try:
         return QueryPlan.model_validate_json(raw_output)
-    except ValidationError as exc:
-        first_problem = exc.errors()[0]
+    except ValidationError as error:
+        first_problem = error.errors()[0]
         location = ".".join(str(part) for part in first_problem.get("loc", ())) or "output"
         reason = f"{location}: {first_problem.get('msg', 'invalid')}"
         raise PlanError("invalid_model_output", f"model output does not match the plan schema ({reason})",
@@ -206,10 +206,10 @@ def resolve_plan(plan: QueryPlan, namespace: str) -> ResolvedQuery:
                         "status was query but neither template_name nor sql was provided")
     try:
         sql_guard.validate(plan.sql, catalog=catalog, namespace=schema_name)
-    except sql_guard.GuardError as exc:
-        raise PlanError("generated_sql_rejected", f"generated SQL was rejected: {exc.message}",
-                        f"the SQL was rejected by the validator: {exc.message}",
-                        {"guard_code": exc.code, "sql": plan.sql}) from None
+    except sql_guard.GuardError as error:
+        raise PlanError("generated_sql_rejected", f"generated SQL was rejected: {error.message}",
+                        f"the SQL was rejected by the validator: {error.message}",
+                        {"guard_code": error.code, "sql": plan.sql}) from None
     return ResolvedQuery(sql=plan.sql, arguments=None, template_name=None, template_parameters=None)
 
 
@@ -220,9 +220,9 @@ def _resolve_template(plan: QueryPlan, namespace: str) -> ResolvedQuery:
     raw_parameters = {parameter.name: parameter.value for parameter in plan.template_parameters}
     try:
         bound_parameters = query_templates.parse_params(plan.template_name, raw_parameters)
-    except ValueError as exc:
-        raise PlanError("invalid_template_parameters", f"invalid template parameters: {exc}",
-                        f"the template parameters were invalid: {exc}",
+    except ValueError as error:
+        raise PlanError("invalid_template_parameters", f"invalid template parameters: {error}",
+                        f"the template parameters were invalid: {error}",
                         {"template": plan.template_name, "parameters": raw_parameters}) from None
     readable_parameters = {name: (None if value is None else str(value)) for name, value in bound_parameters.items()}
     return ResolvedQuery(sql=query_templates.sql_for(plan.template_name, namespace), arguments=bound_parameters,

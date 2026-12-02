@@ -90,9 +90,9 @@ def kafka_frame(spark, messages: list[dict], partition: int = 0):
 
 def _admin(spark):
     jvm = spark.sparkContext._jvm
-    props = jvm.java.util.Properties()
-    props.put("bootstrap.servers", BOOTSTRAP)
-    return jvm, jvm.org.apache.kafka.clients.admin.AdminClient.create(props)
+    properties = jvm.java.util.Properties()
+    properties.put("bootstrap.servers", BOOTSTRAP)
+    return jvm, jvm.org.apache.kafka.clients.admin.AdminClient.create(properties)
 
 
 def create_topics(spark, names):

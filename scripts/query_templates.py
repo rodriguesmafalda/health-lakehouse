@@ -86,8 +86,8 @@ def parse_params(name: str, raw: dict[str, str]) -> dict:
 def _parse(key: str, parser, value: str):
     try:
         return parser(value)
-    except ValueError as exc:
-        raise ValueError(f"invalid {key}={value!r}: {exc}") from None
+    except ValueError as error:
+        raise ValueError(f"invalid {key}={value!r}: {error}") from None
 
 
 def sql_for(name: str, namespace: str = "lake.health") -> str:
@@ -101,9 +101,9 @@ def run(spark, name: str, params: dict, namespace: str = "lake.health"):
     from ingest import scan_metrics  # imported here, not at module level: see the path comment above
 
     started = time.monotonic()
-    df = spark.sql(sql_for(name, namespace), args=params)
-    rows = df.collect()
-    return df, rows, time.monotonic() - started, scan_metrics(df)
+    dataframe = spark.sql(sql_for(name, namespace), args=params)
+    rows = dataframe.collect()
+    return dataframe, rows, time.monotonic() - started, scan_metrics(dataframe)
 
 
 def main(argv: list[str]) -> int:
@@ -121,19 +121,19 @@ def main(argv: list[str]) -> int:
         raw[key] = value
     try:
         params = parse_params(name, raw)
-    except ValueError as exc:
-        print(f"error: {exc}", file=sys.stderr)
+    except ValueError as error:
+        print(f"error: {error}", file=sys.stderr)
         return 2
 
     from pyspark.sql import SparkSession
 
     spark = SparkSession.builder.appName(f"query-{name}").getOrCreate()
     spark.sparkContext.setLogLevel("ERROR")
-    df, rows, seconds, scan = run(spark, name, params)
+    dataframe, rows, seconds, scan = run(spark, name, params)
     printable_params = {key: str(value) for key, value in params.items()}
     print(f"\n{name}: {QUERIES[name][0]}  params={printable_params}")
     if rows:
-        spark.createDataFrame(rows, df.schema).show(200, truncate=False)
+        spark.createDataFrame(rows, dataframe.schema).show(200, truncate=False)
     else:
         print("(no rows)")
     print(f"rows={len(rows)} seconds={seconds:.2f} scanned_files={scan['files']} "

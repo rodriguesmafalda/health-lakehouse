@@ -16,7 +16,7 @@ from datetime import UTC, date, datetime, timedelta
 from zoneinfo import ZoneInfo
 
 from physiology import Unit, build_unit, local_instant
-from profiles import UserProfile, rng_for
+from profiles import UserProfile, random_generator_for
 
 NAMESPACE = uuid.UUID("5d1c6a8e-3f0b-4c2a-9e57-6b8f1a2d4c90")  # fixed forever: ids depend on it
 
@@ -50,7 +50,7 @@ def offset_minutes(epoch_s: int, time_zone: ZoneInfo) -> int:
 
 def device_schedule(profile: UserProfile, seed: int, unit: Unit) -> tuple[list[bool], list[tuple[int, int]], list[int]]:
     """(worn per minute, connectivity outages, upload times) for one unit."""
-    rng = rng_for(seed, profile.user_id, unit.day, "device")
+    random_generator = random_generator_for(seed, profile.user_id, unit.day, "device")
     time_zone = ZoneInfo(profile.timezone)
     minute_count = len(unit.context)
     worn = [True] * minute_count
@@ -61,16 +61,16 @@ def device_schedule(profile: UserProfile, seed: int, unit: Unit) -> tuple[list[b
         for minute in range(first_minute, end_minute):
             worn[minute] = False
 
-    charge_start = local_instant(unit.day, profile.charge_hour + rng.gauss(0, 0.3), time_zone)
-    take_off(charge_start, charge_start + 60 * rng.randint(30, 90))
-    if rng.random() >= profile.night_wear_prob:
+    charge_start = local_instant(unit.day, profile.charge_hour + random_generator.gauss(0, 0.3), time_zone)
+    take_off(charge_start, charge_start + 60 * random_generator.randint(30, 90))
+    if random_generator.random() >= profile.night_wear_prob:
         take_off(unit.bed, unit.end)
 
     outages = []
     for _ in range(3):
-        if rng.random() < profile.outages_per_day / 3:
-            begin = unit.start + 60 * rng.randrange(minute_count)
-            length_s = min(12 * 3600, max(1800, rng.lognormvariate(math.log(7200), 0.8)))
+        if random_generator.random() < profile.outages_per_day / 3:
+            begin = unit.start + 60 * random_generator.randrange(minute_count)
+            length_s = min(12 * 3600, max(1800, random_generator.lognormvariate(math.log(7200), 0.8)))
             outages.append((begin, min(unit.end, begin + round(length_s))))
     outages.sort()
 
@@ -79,7 +79,7 @@ def device_schedule(profile: UserProfile, seed: int, unit: Unit) -> tuple[list[b
     syncs = []
     sync_time = unit.start
     while sync_time < unit.end + 3600:
-        sync_time += rng.randint(*SYNC_GAP_S)
+        sync_time += random_generator.randint(*SYNC_GAP_S)
         for outage_start, outage_end in outages:
             if outage_start <= sync_time < outage_end:
                 sync_time = outage_end
@@ -97,7 +97,7 @@ def mean_hr_interval_s(profile: UserProfile, activity: str) -> float:
 
 
 def step_interval_end(profile: UserProfile, unit: Unit, worn: list[bool], first_minute: int,
-                      midnight: int, rng: random.Random) -> int:
+                      midnight: int, random_generator: random.Random) -> int:
     """End minute (exclusive) of the step interval starting at first_minute.
 
     fixed_10min: ends at the next local 10-minute clock boundary.
@@ -111,7 +111,7 @@ def step_interval_end(profile: UserProfile, unit: Unit, worn: list[bool], first_
         target_length = STEP_INTERVAL_MAX_MIN - local_minute % STEP_INTERVAL_MAX_MIN
         split_on_activity_change = False
     else:
-        target_length = rng.randint(1, STEP_INTERVAL_MAX_MIN)
+        target_length = random_generator.randint(1, STEP_INTERVAL_MAX_MIN)
         split_on_activity_change = True
     end_minute = first_minute + 1
     while (end_minute < minute_count
@@ -127,7 +127,7 @@ def generate_unit(profile: UserProfile, seed: int, day: date) -> tuple[list[tupl
     """All delivered records (delivered_us, metric, event) for one unit, plus the unit end."""
     unit = build_unit(profile, seed, day)
     worn, _, syncs = device_schedule(profile, seed, unit)
-    rng = rng_for(seed, profile.user_id, day, "sampling")
+    random_generator = random_generator_for(seed, profile.user_id, day, "sampling")
     time_zone = ZoneInfo(profile.timezone)
     user_id = profile.user_id
     events: list[tuple[int, str, dict]] = []  # (ready_s, metric, event)
@@ -142,7 +142,7 @@ def generate_unit(profile: UserProfile, seed: int, day: date) -> tuple[list[tupl
     while reading_ms < end_ms:
         reading_s = reading_ms // 1000
         minute = (reading_s - unit.start) // 60
-        dropped = rng.random() < HR_DROP_PROB
+        dropped = random_generator.random() < HR_DROP_PROB
         if worn[minute] and not dropped:
             event_time = iso(reading_ms * 1000)
             ready_s = -(-reading_ms // 1000)  # ceiling: complete at the next whole second
@@ -151,11 +151,11 @@ def generate_unit(profile: UserProfile, seed: int, day: date) -> tuple[list[tupl
                 "user_id": user_id,
                 "event_time": event_time,
                 "utc_offset_minutes": offset_minutes(reading_s, time_zone),
-                "bpm": min(220, max(35, round(unit.heart_rate_bpm[minute] + rng.gauss(0, 1.5)))),
+                "bpm": min(220, max(35, round(unit.heart_rate_bpm[minute] + random_generator.gauss(0, 1.5)))),
                 "activity_context": unit.context[minute],
             }))
         mean_gap_ms = mean_hr_interval_s(profile, unit.context[minute]) * 1000
-        next_reading_ms = reading_ms + max(1000, round(mean_gap_ms * rng.uniform(*HR_GAP_JITTER)))
+        next_reading_ms = reading_ms + max(1000, round(mean_gap_ms * random_generator.uniform(*HR_GAP_JITTER)))
         next_workout = bisect.bisect_right(workout_starts_ms, reading_ms)
         if next_workout < len(workout_starts_ms):
             next_reading_ms = min(next_reading_ms, workout_starts_ms[next_workout])
@@ -169,7 +169,7 @@ def generate_unit(profile: UserProfile, seed: int, day: date) -> tuple[list[tupl
         if not worn[first_minute]:
             first_minute += 1
             continue
-        end_minute = step_interval_end(profile, unit, worn, first_minute, midnight, rng)
+        end_minute = step_interval_end(profile, unit, worn, first_minute, midnight, random_generator)
         interval_start = unit.start + 60 * first_minute
         interval_end = unit.start + 60 * end_minute
         start_iso = iso(interval_start * 1_000_000)
@@ -210,7 +210,7 @@ def generate_unit(profile: UserProfile, seed: int, day: date) -> tuple[list[tupl
         for metric, event in batches[sync_index]:
             records.append((syncs[sync_index] * 1_000_000, metric, event))
         has_next_sync = sync_index + 1 < len(syncs)
-        if has_next_sync and rng.random() < DUPLICATE_PROB:
+        if has_next_sync and random_generator.random() < DUPLICATE_PROB:
             for metric, event in batches[sync_index]:
                 records.append((syncs[sync_index + 1] * 1_000_000, metric, event))
     return records, unit.end

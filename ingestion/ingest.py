@@ -210,7 +210,7 @@ def merge_sql(table: str, view: str, metric: str, days: list, condition: str) ->
             f"WHEN NOT MATCHED THEN INSERT ({column_list}) VALUES ({source_values})")
 
 
-def scan_metrics(df: DataFrame) -> dict:
+def scan_metrics(dataframe: DataFrame) -> dict:
     """Iceberg scan metrics of an executed query.
 
     files/bytes: data files selected by Iceberg planning and their total size (an upper bound:
@@ -222,8 +222,8 @@ def scan_metrics(df: DataFrame) -> dict:
     # e.g. when an empty anti-join result is replaced by an EmptyRelation.
     unwrap = {"CommandResultExec": "commandPhysicalPlan", "AdaptiveSparkPlanExec": "executedPlan",
               "LogicalQueryStage": "physicalPlan", "EmptyRelationExec": "logical", "ReusedExchangeExec": "child"}
-    java_system = df.sparkSession.sparkContext._jvm.java.lang.System
-    pending_nodes = [df._jdf.queryExecution().executedPlan()]
+    java_system = dataframe.sparkSession.sparkContext._jvm.java.lang.System
+    pending_nodes = [dataframe._jdf.queryExecution().executedPlan()]
     visited = set()
     while pending_nodes:
         node = pending_nodes.pop()
@@ -255,11 +255,11 @@ def scan_metrics(df: DataFrame) -> dict:
 
 # ----------------------------------------------------------------------------- micro-batch
 
-def process_batch(records: DataFrame, batch_id: int, metric: str, cfg: Config) -> dict:
+def process_batch(records: DataFrame, batch_id: int, metric: str, config: Config) -> dict:
     """Validate, dedupe and MERGE one micro-batch. Returns (and records) the batch metrics."""
     spark = records.sparkSession
     spec = SPECS[metric]
-    table = f"{cfg.namespace}.{metric}"
+    table = f"{config.namespace}.{metric}"
     started = time.monotonic()
     ingested_at = datetime.now(UTC)  # one value per batch; current_timestamp() would differ per Spark job
     timings: dict[str, float] = {}
@@ -280,7 +280,7 @@ def process_batch(records: DataFrame, batch_id: int, metric: str, cfg: Config) -
         batch_metrics["rejected"] = {group._reason: group.row_count for group in rows_by_reason if group._reason}
         for group in rows_by_reason:
             if group._reason:
-                samples = [f"{cfg.topic_prefix}{metric}/{position.partition}/{position.offset}"
+                samples = [f"{config.topic_prefix}{metric}/{position.partition}/{position.offset}"
                            for position in group.sample_positions]
                 log.warning("rejected metric=%s batch=%d reason=%s count=%d sample=%s", metric, batch_id,
                             group._reason, group.row_count, samples)
@@ -339,33 +339,33 @@ def process_batch(records: DataFrame, batch_id: int, metric: str, cfg: Config) -
 
         # Action 4: insert-only MERGE (first write wins).
         step_started = time.monotonic()
-        merge = spark.sql(merge_sql(table, view, metric, days, cfg.merge_condition))
+        merge = spark.sql(merge_sql(table, view, metric, days, config.merge_condition))
         timings["merge"] = time.monotonic() - step_started
         batch_metrics["merge_scan"] = scan_metrics(merge)
         if batch_metrics["stored_conflicts"] or batch_metrics["in_batch_conflicts"]:
             log.warning("conflicting payloads metric=%s batch=%d in_batch=%d stored=%d (first write kept)",
                         metric, batch_id, batch_metrics["in_batch_conflicts"], batch_metrics["stored_conflicts"])
         finished_metrics = _finish(batch_metrics, timings, started)
-        crash_if_fault_requested(metric, batch_id, cfg)
+        crash_if_fault_requested(metric, batch_id, config)
         return finished_metrics
     finally:
         spark.catalog.dropTempView(view)
         parsed.unpersist()
 
 
-def crash_if_fault_requested(metric: str, batch_id: int, cfg: Config) -> None:
+def crash_if_fault_requested(metric: str, batch_id: int, config: Config) -> None:
     """Test-only fault injection: simulate a process crash between the Iceberg commit (done)
     and the checkpoint commit (Spark records the batch only after this function returns).
 
     Fires at most once per checkpoint root: a marker file is written first, so the restarted
     process skips the fault and recovers instead of crashing in a loop.
     """
-    if not cfg.fault_after_commit or cfg.fault_after_commit != f"{metric}:{batch_id}":
+    if not config.fault_after_commit or config.fault_after_commit != f"{metric}:{batch_id}":
         return
-    marker_path = os.path.join(cfg.checkpoint_root, f"fault-injected-{metric}-{batch_id}")
+    marker_path = os.path.join(config.checkpoint_root, f"fault-injected-{metric}-{batch_id}")
     if os.path.exists(marker_path):
         return
-    os.makedirs(cfg.checkpoint_root, exist_ok=True)
+    os.makedirs(config.checkpoint_root, exist_ok=True)
     with open(marker_path, "w") as marker_file:
         marker_file.write(datetime.now(UTC).isoformat())
     log.warning("FAULT INJECTION metric=%s batch=%d: exiting after the Iceberg commit, before the checkpoint commit",
@@ -410,25 +410,25 @@ def ensure_tables(spark: SparkSession, namespace: str) -> None:
     run_sql_file(spark, "views.sql", namespace)
 
 
-def start_query(spark: SparkSession, metric: str, cfg: Config):
+def start_query(spark: SparkSession, metric: str, config: Config):
     """Start the streaming query of one metric, with its own checkpoint."""
     stream = (spark.readStream.format("kafka")
-              .option("kafka.bootstrap.servers", cfg.bootstrap)
-              .option("subscribe", cfg.topic_prefix + metric)
+              .option("kafka.bootstrap.servers", config.bootstrap)
+              .option("subscribe", config.topic_prefix + metric)
               .option("startingOffsets", "earliest")   # only used by a new checkpoint
               .option("includeHeaders", "true")
               .option("failOnDataLoss", "true")         # fail loudly if retention deleted unread data
-              .option("maxOffsetsPerTrigger", cfg.max_offsets_per_trigger)
-              .option("kafka.default.api.timeout.ms", cfg.kafka_timeout_ms)
-              .option("kafka.request.timeout.ms", min(cfg.kafka_timeout_ms, 30000))
+              .option("maxOffsetsPerTrigger", config.max_offsets_per_trigger)
+              .option("kafka.default.api.timeout.ms", config.kafka_timeout_ms)
+              .option("kafka.request.timeout.ms", min(config.kafka_timeout_ms, 30000))
               .load())
     writer = (stream.writeStream.queryName(f"ingest_{metric}")
-              .option("checkpointLocation", f"{cfg.checkpoint_root}/{metric}")
-              .foreachBatch(lambda batch_records, batch_id: process_batch(batch_records, batch_id, metric, cfg)))
-    if cfg.trigger == "availableNow":
+              .option("checkpointLocation", f"{config.checkpoint_root}/{metric}")
+              .foreachBatch(lambda batch_records, batch_id: process_batch(batch_records, batch_id, metric, config)))
+    if config.trigger == "availableNow":
         writer = writer.trigger(availableNow=True)
     else:
-        writer = writer.trigger(processingTime=cfg.trigger)
+        writer = writer.trigger(processingTime=config.trigger)
     return writer.start()
 
 
@@ -441,8 +441,8 @@ def stop_all(queries) -> dict:
         stop_started = time.monotonic()
         try:
             query.stop()
-        except Exception as exc:  # noqa: BLE001 - report and keep stopping the others
-            log.error("stopping %s failed: %s", query.name, exc)
+        except Exception as error:  # noqa: BLE001 - report and keep stopping the others
+            log.error("stopping %s failed: %s", query.name, error)
         durations[query.name] = round(time.monotonic() - stop_started, 1)
 
     threads = [threading.Thread(target=stop, args=(query,)) for query in queries]
@@ -453,15 +453,15 @@ def stop_all(queries) -> dict:
     return durations
 
 
-def run(cfg: Config, stop: threading.Event, spark: SparkSession | None = None, create_tables: bool = True) -> int:
+def run(config: Config, stop: threading.Event, spark: SparkSession | None = None, create_tables: bool = True) -> int:
     """Start one query per metric and supervise them. Returns the process exit code."""
     spark = spark or (SparkSession.builder.appName("health-ingestion")
                       .config("spark.sql.streaming.stopTimeout", "30000").getOrCreate())
     if create_tables:
-        ensure_tables(spark, cfg.namespace)
-    queries = [start_query(spark, metric, cfg) for metric in cfg.metrics]
+        ensure_tables(spark, config.namespace)
+    queries = [start_query(spark, metric, config) for metric in config.metrics]
     log.info("started queries=%s trigger=%s max_offsets=%d merge_condition=%s", [query.name for query in queries],
-             cfg.trigger, cfg.max_offsets_per_trigger, cfg.merge_condition)
+             config.trigger, config.max_offsets_per_trigger, config.merge_condition)
     exit_code, last_progress = 0, time.monotonic()
     try:
         while not stop.is_set():

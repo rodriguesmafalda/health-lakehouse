@@ -479,7 +479,7 @@ grants or row-level security, authentication and quotas.
 
 ### Execution limits
 
-- **Rows:** default 1,000, capped at 10,000, using `df.limit(n+1)` to detect truncation. Neither bounds the data scanned.
+- **Rows:** default 1,000, capped at 10,000, using `dataframe.limit(n+1)` to detect truncation. Neither bounds the data scanned.
 - **Timeout:** default 30 s, maximum 120 s. The worker thread sets its own Spark Connect operation tag; on timeout the API
   calls `interruptTag` and waits up to 10 s. The client-side timeout is not a strict bound on server resources.
 - **Concurrency:** default 2, with 429 beyond it. A slot is released only when the worker returns, so a query that ignores

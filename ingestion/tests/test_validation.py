@@ -23,8 +23,8 @@ def test_valid_events_pass(spark, metric):
 def test_sql_uuid5_matches_python_and_generator(spark):
     names = ["heart_rate|user-0004|2026-10-20T14:15:22.839000Z", "steps|u|2026-01-01T00:00:00.000000Z", "x|ü|é"]
     for name in names:
-        got = spark.sql(f"SELECT {ingest.uuid5_sql(repr(name))} AS id").first().id
-        assert got == str(uuid.uuid5(GENERATOR_NAMESPACE, name))
+        actual = spark.sql(f"SELECT {ingest.uuid5_sql(repr(name))} AS id").first().id
+        assert actual == str(uuid.uuid5(GENERATOR_NAMESPACE, name))
     generator_sample = "6b509be1-758a-5872-b662-b1492e6d2045"  # an id produced by the generator
     assert str(uuid.uuid5(GENERATOR_NAMESPACE, names[0])) == generator_sample
 

@@ -130,9 +130,9 @@ def query_namespace(spark):
     drop_namespace(spark, namespace)
 
 
-def run_query(spark, namespace, name, **raw):
+def run_query(spark, namespace, name, **raw_params):
     """Run a named query through the same runner the API uses; rows as dicts."""
-    params = query_templates.parse_params(name, {key: str(value) for key, value in raw.items() if value is not None})
+    params = query_templates.parse_params(name, {key: str(value) for key, value in raw_params.items() if value is not None})
     _, rows, _, _ = query_templates.run(spark, name, params, namespace=namespace)
     return [row.asDict() for row in rows]
 
@@ -181,8 +181,8 @@ def test_q5_without_user_covers_all_users(spark, query_namespace):
 
 def test_q2_missing_vs_zero_and_local_midnight(spark, query_namespace):
     rows = run_query(spark, query_namespace, "q2", user="u-steps", **{"from": "2026-10-20", "to": "2026-10-24"})
-    got = [(row["local_date"].day, row["steps"], row["observed_minutes"], row["status"]) for row in rows]
-    assert got == [(20, 100, 10.0, "observed"), (21, None, 0.0, "no_data"), (22, 0, 5.0, "observed_zero"),
+    actual = [(row["local_date"].day, row["steps"], row["observed_minutes"], row["status"]) for row in rows]
+    assert actual == [(20, 100, 10.0, "observed"), (21, None, 0.0, "no_data"), (22, 0, 5.0, "observed_zero"),
                    (23, 30, 5.0, "observed"), (24, 40, 5.0, "observed")]
     assert rows[0]["coverage_pct_of_24h"] == 0.7
 
@@ -230,10 +230,10 @@ def test_q4_ranking_requires_min_nights(spark, query_namespace):
 
 def test_q6_union_of_minutes_and_unobserved_days(spark, query_namespace):
     rows = [row for row in run_query(spark, query_namespace, "q6", **{"from": "2026-10-20", "to": "2026-10-21"}) if row["user_id"] == "u-cov"]
-    got = [(row["local_date"].day, row["hr_minutes"], row["steps_minutes"], row["observed_minutes"], row["coverage_pct_of_24h"]) for row in rows]
+    actual = [(row["local_date"].day, row["hr_minutes"], row["steps_minutes"], row["observed_minutes"], row["coverage_pct_of_24h"]) for row in rows]
     # HR minutes {08:00, 08:05}. Step minutes {08:00..08:05} (overlap counted once, 08:05:00 end
     # excluded from the first interval). Union = 6 minutes.
-    assert got == [(20, 2, 6, 6, 0.4), (21, 0, 0, 0, 0.0)]
+    assert actual == [(20, 2, 6, 6, 0.4), (21, 0, 0, 0, 0.0)]
 
 
 def test_q6_coverage_can_exceed_100_percent_on_a_25_hour_day(spark, query_namespace):
@@ -250,7 +250,7 @@ def test_empty_ranges(spark, query_namespace):
     assert len(run_query(spark, query_namespace, "q2", user="u-rest", **window)) == 3
 
 
-@pytest.mark.parametrize("name,raw,message", [
+@pytest.mark.parametrize("name,raw_params,message", [
     ("q9", {}, "unknown query"),
     ("q1", {"user": "u", "from": "2026-10-20"}, "missing parameter"),
     ("q1", {"user": "u", "from": "2026-10-20", "to": "2026-10-21", "x": "1"}, "unknown parameter"),
@@ -260,9 +260,9 @@ def test_empty_ranges(spark, query_namespace):
     ("q2b", {"user": "u", "start": "2026-10-20T08:00:00", "end": "2026-10-20T09:00:00Z"}, "explicit zone"),
     ("q4", {"from": "2026-10-01", "to": "2026-10-31", "min_nights": "0"}, "invalid min_nights"),
 ])
-def test_runner_validation(name, raw, message):
+def test_runner_validation(name, raw_params, message):
     with pytest.raises(ValueError, match=message):
-        query_templates.parse_params(name, raw)
+        query_templates.parse_params(name, raw_params)
 
 
 def test_partition_pruning_raw_timestamp_vs_local_date(spark):

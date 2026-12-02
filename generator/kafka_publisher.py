@@ -164,8 +164,8 @@ def run(records, bootstrap: str, topic_prefix: str, *, live: bool, rate: float,
     producer = Producer(producer_config(bootstrap, error_cb=_on_client_error(stop)))
     try:
         check_topics(producer, topic_prefix)
-    except (KafkaException, RuntimeError) as exc:
-        log.error("preflight failed: %s", exc)
+    except (KafkaException, RuntimeError) as error:
+        log.error("preflight failed: %s", error)
         return 2
     summary = publish(records, producer, topic_prefix, live=live, rate=rate, stop=stop)
     return 0 if summary["failed"] == 0 and summary["undelivered"] == 0 else 1

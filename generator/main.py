@@ -79,18 +79,18 @@ def write_jsonl(records: Iterable[tuple[int, str, dict]], output: str) -> None:
     counts: Counter[str] = Counter()
     seen_event_ids: set[str] = set()
     started = time.perf_counter()
-    out = sys.stdout if output == "-" else open(output, "w")
+    output_stream = sys.stdout if output == "-" else open(output, "w")
     try:
         for record in records:
-            out.write(to_line(record) + "\n")
+            output_stream.write(to_line(record) + "\n")
             _, metric, event = record
             counts[metric] += 1
             if event["event_id"] in seen_event_ids:
                 counts["duplicates"] += 1
             seen_event_ids.add(event["event_id"])
     finally:
-        if out is not sys.stdout:
-            out.close()
+        if output_stream is not sys.stdout:
+            output_stream.close()
     elapsed = time.perf_counter() - started
     total = sum(count for name, count in counts.items() if name != "duplicates")
     count_summary = " ".join(f"{name}={count}" for name, count in sorted(counts.items()))

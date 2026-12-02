@@ -13,7 +13,7 @@ from dataclasses import dataclass
 from datetime import date, datetime, time, timedelta
 from zoneinfo import ZoneInfo
 
-from profiles import WALK_BOUTS_PER_DAY, UserProfile, rng_for
+from profiles import WALK_BOUTS_PER_DAY, UserProfile, random_generator_for
 
 # Heart-rate offset by sleep stage, relative to the sleeping baseline. Small on purpose: optical
 # wrist heart rate in PhysioNet sleep-accel shows stage differences of only ~0-3 bpm (analysis/).
@@ -54,10 +54,10 @@ def local_instant(day: date, hours: float, time_zone: ZoneInfo) -> int:
 
 def sleep_window(profile: UserProfile, seed: int, day: date) -> tuple[int, int]:
     """(bedtime, wake time) of the night starting on local date `day`."""
-    rng = rng_for(seed, profile.user_id, day, "sleep")
+    random_generator = random_generator_for(seed, profile.user_id, day, "sleep")
     weekend_delay_h = 0.75 if day.weekday() in (4, 5) else 0.0  # Friday and Saturday nights run later
-    bed_hour = min(26.5, max(21.0, profile.bedtime_hour + weekend_delay_h + rng.gauss(0, 0.5)))
-    duration_h = min(10.0, max(5.0, profile.sleep_need_h + rng.gauss(0, 0.6)))
+    bed_hour = min(26.5, max(21.0, profile.bedtime_hour + weekend_delay_h + random_generator.gauss(0, 0.5)))
+    duration_h = min(10.0, max(5.0, profile.sleep_need_h + random_generator.gauss(0, 0.6)))
     bedtime = local_instant(day, bed_hour, ZoneInfo(profile.timezone))
     return bedtime, bedtime + round(duration_h * 60) * 60
 
@@ -70,7 +70,7 @@ def sleep_stages(profile: UserProfile, seed: int, day: date, bedtime: int, wake:
     brief wake (more likely with sleep_disruption) or a brief N1. Longer awakenings can follow a
     cycle. This gives backward transitions and a fragmented night without a physiological model.
     """
-    rng = rng_for(seed, profile.user_id, day, "stages")
+    random_generator = random_generator_for(seed, profile.user_id, day, "stages")
     epoch_count = (wake - bedtime) // 30
     epochs: list[str] = []
     brief_wake_prob = 0.1 + 0.2 * profile.sleep_disruption
@@ -81,26 +81,26 @@ def sleep_stages(profile: UserProfile, seed: int, day: date, bedtime: int, wake:
     def add_fragmented(stage: str, minutes: float) -> None:
         remaining = minutes
         while remaining > 0:
-            bout = min(remaining, 0.5 + rng.expovariate(1 / MEAN_STAGE_BOUT_MIN[stage]))
+            bout = min(remaining, 0.5 + random_generator.expovariate(1 / MEAN_STAGE_BOUT_MIN[stage]))
             add(stage, bout)
             remaining -= bout
             if remaining <= 0:
                 break
-            draw = rng.random()
+            draw = random_generator.random()
             if draw < brief_wake_prob:
-                add("wake", rng.uniform(*BRIEF_WAKE_MIN))
-                if rng.random() < N1_AFTER_WAKE_PROB:
-                    add("n1", rng.uniform(*BRIEF_N1_MIN))
+                add("wake", random_generator.uniform(*BRIEF_WAKE_MIN))
+                if random_generator.random() < N1_AFTER_WAKE_PROB:
+                    add("n1", random_generator.uniform(*BRIEF_N1_MIN))
             elif draw < brief_wake_prob + BRIEF_N1_PROB:
-                add("n1", rng.uniform(*BRIEF_N1_MIN))
+                add("n1", random_generator.uniform(*BRIEF_N1_MIN))
 
-    add("wake", rng.uniform(5, 20))  # time in bed before falling asleep
+    add("wake", random_generator.uniform(5, 20))  # time in bed before falling asleep
     cycle = 0
     while len(epochs) < epoch_count:
-        cycle_min = min(130.0, max(65.0, rng.gauss(90, 18)))
-        n1_min = rng.uniform(2, 6) if cycle == 0 else rng.uniform(1, 3)
-        n3_min = max(0.0, 35 - 12 * cycle + rng.uniform(-8, 8))
-        rem_min = min(40.0, max(0.0, 8 + 8 * cycle + rng.uniform(-5, 5)))
+        cycle_min = min(130.0, max(65.0, random_generator.gauss(90, 18)))
+        n1_min = random_generator.uniform(2, 6) if cycle == 0 else random_generator.uniform(1, 3)
+        n3_min = max(0.0, 35 - 12 * cycle + random_generator.uniform(-8, 8))
+        rem_min = min(40.0, max(0.0, 8 + 8 * cycle + random_generator.uniform(-5, 5)))
         n2_min = max(5.0, cycle_min - n1_min - n3_min - rem_min)
         add("n1", n1_min)
         add_fragmented("n2", n2_min * 0.6)
@@ -109,8 +109,8 @@ def sleep_stages(profile: UserProfile, seed: int, day: date, bedtime: int, wake:
         add_fragmented("n2", n2_min * 0.4)
         if rem_min > 0:
             add_fragmented("rem", rem_min)
-        if rng.random() < 0.1 + 0.4 * profile.sleep_disruption:
-            add("wake", rng.uniform(2, 4 + 8 * profile.sleep_disruption))
+        if random_generator.random() < 0.1 + 0.4 * profile.sleep_disruption:
+            add("wake", random_generator.uniform(2, 4 + 8 * profile.sleep_disruption))
         cycle += 1
     epochs = epochs[:epoch_count]
 
@@ -132,7 +132,7 @@ def build_unit(profile: UserProfile, seed: int, day: date) -> Unit:
     asleep_from = (bedtime - start) // 60
 
     # Activity timeline: rest by default, then a workout and walking bouts, then sleep.
-    rng = rng_for(seed, profile.user_id, day, "activity")
+    random_generator = random_generator_for(seed, profile.user_id, day, "activity")
     context = ["rest"] * asleep_from + ["sleep"] * (minute_count - asleep_from)
 
     def place(label: str, begin: int, length_min: int) -> None:
@@ -142,15 +142,15 @@ def build_unit(profile: UserProfile, seed: int, day: date) -> Unit:
             if context[minute] == "rest":
                 context[minute] = label
 
-    if rng.random() < profile.workout_days_per_week / 7:
-        workout_start = local_instant(day, profile.workout_hour + rng.gauss(0, 0.5), time_zone)
-        place("workout", workout_start, rng.randint(30, 75))
-    walk_bouts = max(0, round(rng.gauss(WALK_BOUTS_PER_DAY[profile.activity_level], 2.5)))
+    if random_generator.random() < profile.workout_days_per_week / 7:
+        workout_start = local_instant(day, profile.workout_hour + random_generator.gauss(0, 0.5), time_zone)
+        place("workout", workout_start, random_generator.randint(30, 75))
+    walk_bouts = max(0, round(random_generator.gauss(WALK_BOUTS_PER_DAY[profile.activity_level], 2.5)))
     walk_cadence_by_minute = {}
     for _ in range(walk_bouts):
-        walk_start = start + 60 * rng.randrange(15, max(16, asleep_from - 30))
-        length_min = round(min(30.0, max(2.0, rng.lognormvariate(math.log(6), 0.6))))
-        bout_cadence = min(125.0, max(70.0, rng.gauss(100, 12)))  # strolling to brisk, per bout
+        walk_start = start + 60 * random_generator.randrange(15, max(16, asleep_from - 30))
+        length_min = round(min(30.0, max(2.0, random_generator.lognormvariate(math.log(6), 0.6))))
+        bout_cadence = min(125.0, max(70.0, random_generator.gauss(100, 12)))  # strolling to brisk, per bout
         place("walk", walk_start, length_min)
         first_minute = (walk_start - start) // 60
         for minute in range(first_minute, first_minute + length_min):
@@ -159,13 +159,13 @@ def build_unit(profile: UserProfile, seed: int, day: date) -> Unit:
     cadence = []
     for minute, activity in enumerate(context):
         if activity == "walk":
-            cadence.append(max(0, round(rng.gauss(walk_cadence_by_minute.get(minute, 100), 8))))
+            cadence.append(max(0, round(random_generator.gauss(walk_cadence_by_minute.get(minute, 100), 8))))
         elif activity == "workout" and profile.workout_type == "run":
-            cadence.append(max(0, round(rng.gauss(160, 8))))
+            cadence.append(max(0, round(random_generator.gauss(160, 8))))
         elif activity == "workout" and profile.workout_type == "strength":
-            cadence.append(rng.randint(0, 15))
-        elif activity == "rest" and rng.random() < 0.10:
-            cadence.append(rng.randint(4, 40))  # incidental steps while mostly sedentary
+            cadence.append(random_generator.randint(0, 15))
+        elif activity == "rest" and random_generator.random() < 0.10:
+            cadence.append(random_generator.randint(4, 40))  # incidental steps while mostly sedentary
         else:
             cadence.append(0)
 
@@ -178,12 +178,12 @@ def build_unit(profile: UserProfile, seed: int, day: date) -> Unit:
             stage_by_minute[minute] = stage
 
     # Heart rate follows a per-minute target with a short lag (ramp-up and recovery).
-    rng = rng_for(seed, profile.user_id, day, "hr")
+    random_generator = random_generator_for(seed, profile.user_id, day, "hr")
     max_hr = 208 - 0.7 * profile.age
     hr_reserve = max_hr - profile.resting_hr
     workout_fraction = min(0.9, WORKOUT_HRR_FRACTION[profile.workout_type] * profile.workout_effort)
     workout_hr = profile.resting_hr + workout_fraction * hr_reserve
-    day_offset = rng.gauss(0, 2.0)  # day-to-day variation (sleep debt, hydration, ...)
+    day_offset = random_generator.gauss(0, 2.0)  # day-to-day variation (sleep debt, hydration, ...)
     heart_rate_bpm: list[float] = []
     current_hr = None
     for minute, activity in enumerate(context):
@@ -202,7 +202,7 @@ def build_unit(profile: UserProfile, seed: int, day: date) -> Unit:
         if current_hr is None:
             current_hr = target
         else:
-            current_hr = current_hr + 0.5 * (target - current_hr) + rng.gauss(0, 1.5)
+            current_hr = current_hr + 0.5 * (target - current_hr) + random_generator.gauss(0, 1.5)
         heart_rate_bpm.append(current_hr)
 
     return Unit(day, start, bedtime, end, context, cadence, heart_rate_bpm, segments)
