@@ -5,6 +5,7 @@ Each test uses its own topics, namespace and checkpoints (see the `lake` fixture
 
 import glob
 import os
+import re
 import signal
 import subprocess
 import threading
@@ -204,7 +205,8 @@ def test_kafka_unavailable_exits_nonzero(spark, lake):
     proc = start_process(env_for(lake, KAFKA_BOOTSTRAP="localhost:1", INGEST_KAFKA_TIMEOUT_MS="5000"))
     output, _ = proc.communicate(timeout=SUBPROCESS_TIMEOUT)
     assert proc.returncode == 1, output[-2000:]
-    assert "query ingest_heart_rate failed" in output and "TimeoutException" in output
+    # Every query points at the unreachable broker; whichever times out first is reported.
+    assert re.search(r"query ingest_\w+ failed", output) and "TimeoutException" in output, output[-2000:]
 
 
 def test_sigterm_stops_all_queries_within_grace_period(spark, lake):
